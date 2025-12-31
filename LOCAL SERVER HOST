@@ -1,0 +1,5 @@
+jupyter server \
+  --ServerApp.allow_origin='https://colab.research.google.com' \
+  --ServerApp.port_retries=0 \
+  --port=8888 \
+  --no-browser

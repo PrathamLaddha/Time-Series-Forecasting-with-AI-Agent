@@ -8,6 +8,7 @@ from inventory_agent import cli
 from inventory_agent.api.app import app, get_engine
 from inventory_agent.config import get_settings
 from inventory_agent.db import tables, upgrade
+from inventory_agent.forecast.data import read_data
 from inventory_agent.ingest.load import TooManyRejected, load_folder
 
 
@@ -131,3 +132,25 @@ def test_command_explains_a_database_from_an_earlier_version(command, engine, ca
         connection.execute(text("UPDATE alembic_version SET version_num = '0001'"))
     assert command(["migrate"]) == 1
     assert "earlier version" in capsys.readouterr().err
+
+
+def test_forecast_reads_sales_and_planned_promotions(engine, folder):
+    list(load_folder(engine, folder))
+    data = read_data(engine)
+    assert data.sales.loc["2017-08-15", (1, "DAIRY")] == 11
+    assert data.promotions.loc["2017-08-16", (1, "DAIRY")] == 5
+    assert len(data.sales) == 2 and len(data.promotions) == 3
+    assert len(read_data(engine, last_days=1).sales) == 1
+
+
+def test_train_and_forecast_explain_what_is_missing(
+    command, engine, folder, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("INVENTORY_MODELS_DIR", str(tmp_path / "models"))
+    assert command(["forecast", "--days", "7"]) == 1
+    assert "Run `inventory-agent train` first" in capsys.readouterr().err
+    assert command(["train"]) == 1
+    assert "Run `inventory-agent load`" in capsys.readouterr().err
+    list(load_folder(engine, folder))
+    assert command(["train"]) == 1
+    assert "three and a half years" in capsys.readouterr().err

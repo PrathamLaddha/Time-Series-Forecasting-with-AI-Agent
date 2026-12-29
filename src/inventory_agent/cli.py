@@ -19,6 +19,12 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("migrate", help="create or update the database tables")
     load = commands.add_parser("load", help="update the tables, then load the source files")
     load.add_argument("folder", type=Path, nargs="?", help="default: INVENTORY_DATA_DIR")
+    commands.add_parser("train", help="test the forecast on past periods, then save a new model")
+    forecast = commands.add_parser("forecast", help="forecast sales now, with the latest model")
+    forecast.add_argument("--days", type=int, required=True, help="how many days ahead, up to 92")
+    forecast.add_argument("--store", type=int, help="one store number")
+    forecast.add_argument("--family", help='one product family, such as "DAIRY"')
+    forecast.add_argument("--csv", type=Path, help="also write every day to this file")
     serve = commands.add_parser("serve", help="start the API")
     serve.add_argument("--port", type=int, default=8000)
     args = parser.parse_args(argv)
@@ -39,6 +45,10 @@ def main(argv: list[str] | None = None) -> int:
         engine = make_engine(settings)
         if args.command == "load":
             return _load(engine, args.folder or settings.data_dir, settings.max_rejected_share)
+        if args.command == "train":
+            return _train(engine, settings.models_dir)
+        if args.command == "forecast":
+            return _forecast(engine, settings.models_dir, args)
         upgrade(engine)
         print("The database is up to date.")
         return 0
@@ -76,6 +86,55 @@ def _report(result: LoadResult) -> None:
     print(f"{result.file}: loaded {result.rows_loaded:,} rows", flush=True)
     if result.rows_rejected:
         print(f"  set aside {result.rows_rejected:,} bad rows in {result.rejects_file}")
+
+
+def _train(engine, models_dir: Path) -> int:
+    # Imported here so that the other commands work without LightGBM's system library.
+    from inventory_agent.forecast import backtest, model
+    from inventory_agent.forecast.data import read_data
+
+    try:
+        print("Reading the sales.", flush=True)
+        data = read_data(engine)
+        print("Testing on six past periods. This takes a few minutes.", flush=True)
+        errors = backtest.run(data)
+        print(backtest.describe(errors))
+        if not backtest.beats_last_week(errors):
+            return _fail('The model does not beat "same as last week", so it was not saved.')
+        trained = model.train(data)
+        path = model.save(trained, data, errors, models_dir)
+    except ValueError as error:
+        return _fail(str(error))
+    print(f"Saved the model, trained on sales up to {data.sales.index[-1]:%Y-%m-%d}, in {path}.")
+    families = data.sales.columns.unique("family")
+    print(f"{len(trained.curves)} of {len(families)} product families have a yearly curve.")
+    return 0
+
+
+def _forecast(engine, models_dir: Path, args: argparse.Namespace) -> int:
+    from inventory_agent.forecast import model
+    from inventory_agent.forecast.data import read_data
+    from inventory_agent.forecast.features import DAYS_NEEDED
+
+    try:
+        trained, info = model.load_latest(models_dir)
+        data = read_data(engine, DAYS_NEEDED)
+        result = model.forecast(trained, data, args.days, args.store, args.family)
+    except ValueError as error:
+        return _fail(str(error))
+    first, last = result["date"].min(), result["date"].max()
+    print(f"Sales from {first:%Y-%m-%d} to {last:%Y-%m-%d}, with model {info.model_id}.")
+    print(f"Sales data runs to {data.sales.index[-1]:%Y-%m-%d}.")
+    # One family: compare stores. Otherwise: compare families.
+    by = "store_nbr" if args.family and args.store is None else "family"
+    totals = result.groupby(by)["sales"].sum().sort_values(ascending=False)
+    for name, sales in totals.items():
+        print(f"{name:<28}{sales:>14,.0f}")
+    print(f"{'Total':<28}{totals.sum():>14,.0f}")
+    if args.csv:
+        result.assign(sales=result["sales"].round(2)).to_csv(args.csv, index=False)
+        print(f"Wrote every day to {args.csv}.")
+    return 0
 
 
 def _fail(message: str) -> int:

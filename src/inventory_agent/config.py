@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     db_name: str = "store_sales"
 
     data_dir: Path = Path("data")
+    models_dir: Path = Path("models")
     max_rejected_share: float = Field(default=0.02, ge=0, le=1)
 
     @property

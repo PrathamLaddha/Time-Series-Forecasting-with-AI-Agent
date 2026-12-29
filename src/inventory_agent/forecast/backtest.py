@@ -7,7 +7,7 @@ the days after, and those forecasts are compared with what sold.
 import pandas as pd
 
 from inventory_agent.forecast import model
-from inventory_agent.forecast.features import actual, build, same_as_last_week
+from inventory_agent.forecast.features import RECENT_DAYS, actual, same_as_last_week
 
 DISTANCES = (7, 28, 90)
 # Six starts, 55 days apart, so that the 90-day tests together cover about a year.
@@ -16,7 +16,7 @@ DAYS_BETWEEN_STARTS = 55
 METHODS = ("model", "last_week", "mean_28")
 
 
-def run(history: pd.DataFrame) -> pd.DataFrame:
+def run(history: pd.DataFrame, categories: pd.Series) -> pd.DataFrame:
     """Every test forecast: one row per start day, product and day ahead."""
     last_start = history.index[-1] - pd.Timedelta(days=max(DISTANCES))
     first_start = last_start - pd.Timedelta(days=DAYS_BETWEEN_STARTS * (STARTS - 1))
@@ -26,9 +26,11 @@ def run(history: pd.DataFrame) -> pd.DataFrame:
     tests = []
     for start in starts:
         known = history.loc[:start]
-        rows = build(known, known.index[-1:], range(1, max(DISTANCES) + 1))
-        rows["model"] = model.predict(model.train(known), rows)
+        trained = model.train(known, categories)
+        rows = model.predict(trained, known, categories, max(DISTANCES))
+        rows = rows.rename(columns={"units": "model"})
         rows["last_week"] = same_as_last_week(known, rows)
+        rows["mean_28"] = rows["sku"].astype(object).map(known.tail(RECENT_DAYS).mean())
         rows["sold"] = actual(history, rows)
         tests.append(rows[["origin", "date", "sku", "days_ahead", "sold", *METHODS]])
     return pd.concat(tests, ignore_index=True).dropna()

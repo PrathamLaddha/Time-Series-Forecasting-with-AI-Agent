@@ -102,7 +102,8 @@ def test_train_then_forecast_from_the_database(engine, history, raw, write_csv, 
     rows = rows.assign(units_sold=rows["units_sold"].astype(int), **row)
     rows.loc[rows["sku"].eq("A") & rows["date"].eq("2024-06-30"), "units_sold"] = -5
     load_file(engine, write_csv(rows))
-    stored = read_history(engine)
+    stored, categories = read_history(engine)
+    assert categories.to_dict() == {"A": "Milk", "B": "Milk", "C": "Milk"}
     assert stored.loc["2024-06-30", "A"] == 0
     assert stored.iloc[:-1].equals(history.round().iloc[:-1])
 

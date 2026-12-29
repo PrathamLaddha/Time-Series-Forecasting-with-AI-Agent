@@ -80,13 +80,13 @@ def _train(engine, models_dir: Path) -> int:
     from inventory_agent.forecast.history import read_history
 
     try:
-        history = read_history(engine)
+        history, categories = read_history(engine)
         print("Testing on past periods. This takes under a minute.")
-        errors = backtest.summarise(backtest.run(history))
+        errors = backtest.summarise(backtest.run(history, categories))
         print(backtest.describe(errors))
         if not backtest.beats_last_week(errors):
             return _fail('The model does not beat "same as last week", so it was not saved.')
-        path = model.save(model.train(history), history, errors, models_dir)
+        path = model.save(model.train(history, categories), history, errors, models_dir)
     except ValueError as error:
         return _fail(str(error))
     print(f"Saved the model, trained on sales up to {history.index[-1]:%Y-%m-%d}, in {path}.")
@@ -99,8 +99,8 @@ def _forecast(engine, models_dir: Path, days: int, skus: list[str] | None, csv: 
 
     try:
         trained, info = model.load_latest(models_dir)
-        history = read_history(engine)
-        result = model.forecast(trained, history, days, skus)
+        history, categories = read_history(engine)
+        result = model.forecast(trained, history, categories, days, skus)
     except ValueError as error:
         return _fail(str(error))
     first, last = result["date"].min(), result["date"].max()

@@ -4,8 +4,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 
+from inventory_agent import cli
 from inventory_agent.api.app import app, get_engine
 from inventory_agent.db import upgrade
+from inventory_agent.forecast.history import read_history
 from inventory_agent.ingest.load import TooManyRejected, load_file
 
 
@@ -92,3 +94,22 @@ def test_api_hides_database_errors(client):
     response = client.get("/api/sales")
     assert response.status_code == 500
     assert "someone" not in response.text and "secret" not in response.text
+
+
+def test_train_then_forecast_from_the_database(engine, history, raw, write_csv, tmp_path, capsys):
+    row = raw.iloc[0].drop(["date", "sku", "units_sold"]).to_dict()
+    rows = history.round().melt(ignore_index=False, value_name="units_sold").dropna().reset_index()
+    rows = rows.assign(units_sold=rows["units_sold"].astype(int), **row)
+    rows.loc[rows["sku"].eq("A") & rows["date"].eq("2024-06-30"), "units_sold"] = -5
+    load_file(engine, write_csv(rows))
+    stored = read_history(engine)
+    assert stored.loc["2024-06-30", "A"] == 0
+    assert stored.iloc[:-1].equals(history.round().iloc[:-1])
+
+    assert cli._forecast(engine, tmp_path / "models", 28, None, None) == 1
+    assert "Run `inventory-agent train` first" in capsys.readouterr().err
+    assert cli._train(engine, tmp_path / "models") == 0
+    out = tmp_path / "forecast.csv"
+    assert cli._forecast(engine, tmp_path / "models", 28, ["B"], out) == 0
+    assert "Units from 2024-07-01 to 2024-07-28" in capsys.readouterr().out
+    assert len(out.read_text().splitlines()) == 29

@@ -12,6 +12,8 @@ dependencies = [
     "alembic>=1.13,<2",
     "cryptography>=42", # PyMySQL needs it for MySQL 8 password sign-in
     "fastapi>=0.115,<1",
+    "lightgbm>=4.5,<5",
+    "numpy>=1.26,<3",
     "pandas>=2.2,<4",
     "pandera[pandas]>=0.24,<1",
     "pydantic-settings>=2.3,<3",
@@ -22,7 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["httpx2", "pytest>=8", "ruff>=0.6"]
-notebooks = ["jupyter", "lightgbm", "matplotlib", "scikit-learn", "seaborn"]
+notebooks = ["jupyter", "matplotlib", "scikit-learn", "seaborn"]
 
 [project.scripts]
 inventory-agent = "inventory_agent.cli:main"

@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     db_name: str = "FMCG_DB"
 
     sales_file: Path = Path("data/FMCG_2022_2024.csv")
+    models_dir: Path = Path("models")
     max_rejected_share: float = Field(default=0.02, ge=0, le=1)
 
     @property

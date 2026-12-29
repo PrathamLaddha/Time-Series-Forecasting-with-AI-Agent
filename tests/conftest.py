@@ -3,12 +3,15 @@
 import itertools
 import os
 
+import numpy as np
 import pandas as pd
 import pytest
 from sqlalchemy import create_engine, text
 
 from inventory_agent.config import Settings
 from inventory_agent.db import upgrade
+
+LEVELS = {"A": 100, "B": 200, "C": 150}
 
 
 @pytest.fixture
@@ -68,3 +71,17 @@ def engine():
     upgrade(engine)
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def history() -> pd.DataFrame:
+    """Two and a half years of made-up sales: a yearly season plus noise. C launches late."""
+    days = pd.date_range("2022-01-01", "2024-06-30", name="date")
+    random = np.random.default_rng(0)
+    season = 1 + 0.4 * np.sin(2 * np.pi * days.day_of_year / 365.25)
+    frame = pd.DataFrame(
+        {sku: level * season + random.normal(0, 20, len(days)) for sku, level in LEVELS.items()},
+        index=days,
+    ).clip(lower=0)
+    frame.loc[:"2022-12-31", "C"] = np.nan
+    return frame.rename_axis(columns="sku")

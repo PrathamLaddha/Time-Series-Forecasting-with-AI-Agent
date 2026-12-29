@@ -48,6 +48,7 @@ To use the notebooks with the same settings, run `pip install -e ".[notebooks]"`
 ## How forecasting works
 
 - Nothing is forecast ahead of time. `forecast` runs the model when you call it, for the days after the last day of sales in the database, up to 92 days.
+- Each category has a yearly curve: one Fourier wave, fitted by a small regression. `train` divides sales by it, LightGBM learns what is left, and `forecast` multiplies the curve back in. A category needs a year of sales before it gets a curve.
 - The model's inputs are averages of past sales (last 7, 28 and 91 days, and the same season last year), the calendar and how long the product has been on sale. All of them are known on the day the forecast is made.
 - A product's history starts at its first sale. Negative units count as zero here; the database keeps them as they are.
 - `train` measures error honestly: it picks six past days, trains on the sales up to each one, and compares the next 90 days with what really sold. A model that does not beat "same as last week" at 7, 28 and 90 days is not saved.
@@ -57,9 +58,9 @@ Error on `FMCG_2022_2024.csv`, as a share of units sold:
 
 | First | Per product per day: model | Same as last week | Per product, period total: model | Same as last week |
 | --- | --- | --- | --- | --- |
-| 7 days | 19.9% | 27.4% | 9.0% | 11.5% |
-| 28 days | 19.3% | 27.0% | 5.9% | 9.4% |
-| 90 days | 19.6% | 29.1% | 5.4% | 13.0% |
+| 7 days | 19.6% | 27.4% | 8.3% | 11.5% |
+| 28 days | 18.9% | 27.0% | 4.5% | 9.4% |
+| 90 days | 19.2% | 29.1% | 3.3% | 13.0% |
 
 ## Code
 

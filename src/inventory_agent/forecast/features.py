@@ -2,11 +2,14 @@
 
 Each row answers: standing at the end of day `origin`, what will `sku` sell `days_ahead` days
 later? Every input is an average that ends on or before the origin, or a fact about the calendar,
-so the model cannot see the sales it is asked to predict.
+so the model cannot see the sales it is asked to predict. The sales averages here are of sales with
+the yearly curve taken out; see season.py.
 """
 
 import numpy as np
 import pandas as pd
+
+from inventory_agent.forecast.season import waves
 
 # The furthest day the model is trained for: three months of any length.
 MAX_DAYS_AHEAD = 92
@@ -47,7 +50,7 @@ def build(history: pd.DataFrame, origins: pd.DatetimeIndex, days_ahead: range) -
 
     products = len(history.columns)
     dates = pd.DatetimeIndex(np.repeat(target, products))
-    season = 2 * np.pi * dates.day_of_year.to_numpy() / 365.25
+    season = waves(dates)
     year = np.timedelta64(YEAR, "D")
     # Four weeks centred on the target day, a year earlier. It ends well before the origin.
     last_year = at(_mean(history, 29), target - year + np.timedelta64(14, "D"))
@@ -60,8 +63,8 @@ def build(history: pd.DataFrame, origins: pd.DatetimeIndex, days_ahead: range) -
             ),
             "days_ahead": np.repeat(ahead, products),
             "day_of_week": dates.day_of_week,
-            "season_sin": np.sin(season),
-            "season_cos": np.cos(season),
+            "season_sin": season[:, 0],
+            "season_cos": season[:, 1],
             "days_on_sale": at(history.notna().cumsum(), origin),
             "mean_7": at(_mean(history, 7), origin),
             "mean_28": at(_mean(history, RECENT_DAYS), origin),

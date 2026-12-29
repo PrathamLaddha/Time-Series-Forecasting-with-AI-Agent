@@ -15,10 +15,9 @@ class Settings(BaseSettings):
     db_port: int = 3306
     db_user: str
     db_password: SecretStr
-    db_name: str = "FMCG_DB"
+    db_name: str = "store_sales"
 
-    sales_file: Path = Path("data/FMCG_2022_2024.csv")
-    models_dir: Path = Path("models")
+    data_dir: Path = Path("data")
     max_rejected_share: float = Field(default=0.02, ge=0, le=1)
 
     @property

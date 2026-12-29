@@ -4,18 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "inventory-agent"
-version = "0.1.0"
-description = "Sales data, forecasting and reorder tools for an inventory AI agent"
+version = "0.2.0"
+description = "Store sales data for an inventory AI agent"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.13,<2",
     "cryptography>=42", # PyMySQL needs it for MySQL 8 password sign-in
     "fastapi>=0.115,<1",
-    "lightgbm>=4.5,<5",
     "numpy>=1.26,<3",
     "pandas>=2.2,<4",
-    "pandera[pandas]>=0.24,<1",
     "pydantic-settings>=2.3,<3",
     "pymysql>=1.1,<2",
     "sqlalchemy>=2.0.30,<2.1",
@@ -24,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["httpx2", "pytest>=8", "ruff>=0.6"]
-notebooks = ["jupyter", "matplotlib", "scikit-learn", "seaborn"]
+notebooks = ["jupyter", "lightgbm", "matplotlib", "scikit-learn", "seaborn", "statsmodels"]
 
 [project.scripts]
 inventory-agent = "inventory_agent.cli:main"

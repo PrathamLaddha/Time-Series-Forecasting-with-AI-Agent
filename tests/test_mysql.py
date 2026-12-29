@@ -6,9 +6,9 @@ from sqlalchemy import create_engine, inspect, text
 
 from inventory_agent import cli
 from inventory_agent.api.app import app, get_engine
-from inventory_agent.db import upgrade
-from inventory_agent.forecast.history import read_history
-from inventory_agent.ingest.load import TooManyRejected, load_file
+from inventory_agent.config import get_settings
+from inventory_agent.db import tables, upgrade
+from inventory_agent.ingest.load import TooManyRejected, load_folder
 
 
 def count(engine, table):
@@ -23,68 +23,72 @@ def client(engine):
     app.dependency_overrides.clear()
 
 
-def test_migration_can_run_again_and_leaves_other_tables(engine):
-    with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE sales (sku TEXT)"))
+def test_migration_can_run_again_and_matches_the_tables(engine):
     upgrade(engine)
-    assert {"sales", "products", "sales_daily", "deliveries"} <= set(
-        inspect(engine).get_table_names()
+    found = inspect(engine)
+    for table in tables.metadata.sorted_tables:
+        columns = {column["name"] for column in found.get_columns(table.name)}
+        assert columns == {column.name for column in table.columns}
+        key = found.get_pk_constraint(table.name)["constrained_columns"]
+        assert key == [column.name for column in table.primary_key]
+
+
+def test_load_fills_every_table_and_reload_changes_nothing(engine, folder):
+    first = list(load_folder(engine, folder))
+    assert [result.rows_loaded for result in first] == [2, 8, 1, 1, 2, 2]
+    again = list(load_folder(engine, folder))
+    assert all(result.already_loaded for result in again)
+    assert count(engine, "v_sales") == count(engine, "sales_daily") == 8
+    assert count(engine, "holidays") == count(engine, "oil_prices") == 2
+    assert count(engine, "ingest_batches") == 6
+
+
+def test_later_file_corrects_and_adds_without_dropping(engine, folder):
+    list(load_folder(engine, folder))
+    (folder / "train.csv").write_text(
+        "date,store_nbr,family,sales,onpromotion\n2017-08-15,1,DAIRY,12,2\n2017-08-16,1,DAIRY,9,0\n"
     )
-
-
-def test_load_fills_every_table_and_reload_changes_nothing(engine, raw, write_csv):
-    path = write_csv(raw)
-    first = load_file(engine, path)
-    assert (first.already_loaded, first.rows_loaded, first.rows_rejected) == (False, 24, 0)
-    again = load_file(engine, path)
-    assert again.already_loaded and again.batch_id == first.batch_id
-    for table in ("sales_daily", "stock_daily", "deliveries", "v_sales"):
-        assert count(engine, table) == 24
-    assert count(engine, "products") == 2
-    assert count(engine, "ingest_batches") == 1
-
-
-def test_later_file_corrects_and_adds_without_dropping(engine, raw, write_csv):
-    load_file(engine, write_csv(raw[raw["date"] <= "2024-01-02"], "first.csv"))
-    later = raw[raw["date"] >= "2024-01-02"].assign(units_sold="7")
-    load_file(engine, write_csv(later, "second.csv"))
+    list(load_folder(engine, folder))
     with engine.connect() as connection:
         rows = connection.execute(
-            text("SELECT date, SUM(units_sold) FROM sales_daily GROUP BY date ORDER BY date")
-        ).all()
-    assert [int(units) for _, units in rows] == [40, 56, 56]
+            text("SELECT sales FROM v_sales WHERE store_nbr = 1 AND family = 'DAIRY' ORDER BY date")
+        )
+        assert [sales for (sales,) in rows] == [10, 12, 9]
+    assert count(engine, "sales_daily") == 9
 
 
-def test_too_many_bad_rows_loads_nothing(engine, raw, write_csv):
-    raw.loc[0, "units_sold"] = "?"
-    path = write_csv(raw)
-    with pytest.raises(TooManyRejected):
-        load_file(engine, path, max_rejected_share=0.02)
-    assert count(engine, "ingest_batches") == count(engine, "sales_daily") == 0
-    assert path.with_name("sales.rejected.csv").exists()
+def test_too_many_bad_rows_loads_nothing_from_that_file(engine, folder):
+    path = folder / "train.csv"
+    path.write_text(path.read_text().replace("2.656", "?"))
+    with pytest.raises(TooManyRejected, match="1 of 8 rows"):
+        list(load_folder(engine, folder))
+    assert count(engine, "stores") == 2
+    assert count(engine, "sales_daily") == 0
+    assert "bad sales" in (folder / "train.rejected.csv").read_text()
+    assert list(load_folder(engine, folder, max_rejected_share=0.2))[1].rows_loaded == 7
 
-    result = load_file(engine, path, max_rejected_share=0.05)
-    assert (result.rows_loaded, result.rows_rejected) == (23, 1)
 
-
-def test_api_returns_product_totals_per_day(client, engine, raw, write_csv):
-    load_file(engine, write_csv(raw))
-    body = client.get("/api/sales", params={"sku": "MI-001", "date": "2024-01-02"}).json()
-    assert body == {
+def test_api_filters_and_says_when_there_is_more(client, engine, folder):
+    list(load_folder(engine, folder))
+    query = {"store": 1, "family": "DAIRY", "start": "2017-08-15", "end": "2017-08-15"}
+    assert client.get("/api/sales", params=query).json() == {
         "status": "success",
         "count": 1,
+        "more": False,
         "data": [
             {
-                "date": "2024-01-02",
-                "sku": "MI-001",
-                "units_sold": 20,
-                "stock_available": 400,
-                "delivered_qty": 80,
+                "date": "2017-08-15",
+                "store_nbr": 1,
+                "city": "Quito",
+                "family": "DAIRY",
+                "sales": 11,
+                "onpromotion": 2,
             }
         ],
     }
-    assert client.get("/api/sales").json()["count"] == 6
-    assert client.get("/api/sales", params={"sku": "NOPE"}).json()["status"] == "not_found"
+    body = client.get("/api/sales", params={"limit": 3}).json()
+    assert (body["count"], body["more"]) == (3, True)
+    assert client.get("/api/sales", params={"store": 99}).json()["status"] == "not_found"
 
 
 def test_api_hides_database_errors(client):
@@ -96,21 +100,34 @@ def test_api_hides_database_errors(client):
     assert "someone" not in response.text and "secret" not in response.text
 
 
-def test_train_then_forecast_from_the_database(engine, history, raw, write_csv, tmp_path, capsys):
-    row = raw.iloc[0].drop(["date", "sku", "units_sold"]).to_dict()
-    rows = history.round().melt(ignore_index=False, value_name="units_sold").dropna().reset_index()
-    rows = rows.assign(units_sold=rows["units_sold"].astype(int), **row)
-    rows.loc[rows["sku"].eq("A") & rows["date"].eq("2024-06-30"), "units_sold"] = -5
-    load_file(engine, write_csv(rows))
-    stored, categories = read_history(engine)
-    assert categories.to_dict() == {"A": "Milk", "B": "Milk", "C": "Milk"}
-    assert stored.loc["2024-06-30", "A"] == 0
-    assert stored.iloc[:-1].equals(history.round().iloc[:-1])
+@pytest.fixture
+def command(engine, monkeypatch):
+    """Run the real command against the test database."""
+    monkeypatch.setenv("INVENTORY_DB_NAME", engine.url.database)
+    get_settings.cache_clear()
+    yield cli.main
+    get_settings.cache_clear()
 
-    assert cli._forecast(engine, tmp_path / "models", 28, None, None) == 1
-    assert "Run `inventory-agent train` first" in capsys.readouterr().err
-    assert cli._train(engine, tmp_path / "models") == 0
-    out = tmp_path / "forecast.csv"
-    assert cli._forecast(engine, tmp_path / "models", 28, ["B"], out) == 0
-    assert "Units from 2024-07-01 to 2024-07-28" in capsys.readouterr().out
-    assert len(out.read_text().splitlines()) == 29
+
+def test_command_reports_missing_files(command, folder, capsys):
+    (folder / "oil.csv").unlink()
+    assert command(["load", str(folder)]) == 0
+    assert "Skipped" in capsys.readouterr().out
+    (folder / "train.csv").unlink()
+    assert command(["load", str(folder)]) == 1
+    assert "train.csv. Nothing was loaded" in capsys.readouterr().err
+
+
+def test_command_names_the_problem_when_a_store_is_unknown(command, folder, capsys):
+    (folder / "stores.csv").write_text(
+        "store_nbr,city,state,type,cluster\n1,Quito,Pichincha,D,13\n"
+    )
+    assert command(["load", str(folder)]) == 1
+    assert "not in stores.csv" in capsys.readouterr().err
+
+
+def test_command_explains_a_database_from_an_earlier_version(command, engine, capsys):
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE alembic_version SET version_num = '0001'"))
+    assert command(["migrate"]) == 1
+    assert "earlier version" in capsys.readouterr().err

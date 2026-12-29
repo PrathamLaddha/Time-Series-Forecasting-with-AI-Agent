@@ -5,12 +5,13 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Double,
     ForeignKey,
     Integer,
     MetaData,
-    Numeric,
     String,
     Table,
+    UniqueConstraint,
     func,
 )
 
@@ -21,61 +22,77 @@ ingest_batches = Table(
     metadata,
     Column("batch_id", Integer, primary_key=True, autoincrement=True),
     Column("source", String(255), nullable=False),
-    Column("file_hash", String(64), nullable=False, unique=True),
+    Column("file_hash", String(64), nullable=False),
     Column("rows_loaded", Integer, nullable=False),
     Column("rows_rejected", Integer, nullable=False),
     Column("loaded_at", DateTime, nullable=False, server_default=func.now()),
+    UniqueConstraint("source", "file_hash"),
 )
 
-products = Table(
-    "products",
+stores = Table(
+    "stores",
     metadata,
-    Column("sku", String(32), primary_key=True),
-    Column("brand", String(64), nullable=False),
-    Column("segment", String(64), nullable=False),
-    Column("category", String(64), nullable=False),
+    Column("store_nbr", Integer, primary_key=True, autoincrement=False),
+    Column("city", String(64), nullable=False),
+    Column("state", String(64), nullable=False),
+    Column("type", String(64), nullable=False),
+    Column("cluster", Integer, nullable=False),
 )
 
 
-def _source_key() -> list[Column]:
-    """One row of the source file: a product, on a day, in one region, channel and pack."""
-    return [
-        Column("date", Date, primary_key=True),
-        Column("sku", ForeignKey("products.sku"), primary_key=True),
-        Column("region", String(32), primary_key=True),
-        Column("channel", String(32), primary_key=True),
-        Column("pack_type", String(32), primary_key=True),
-    ]
+def _date() -> Column:
+    return Column("date", Date, primary_key=True)
 
 
-def _batch() -> Column:
-    return Column("batch_id", ForeignKey("ingest_batches.batch_id"), nullable=False)
+def _store() -> Column:
+    return Column("store_nbr", ForeignKey("stores.store_nbr"), primary_key=True)
 
 
+def _family() -> Column:
+    return Column("family", String(64), primary_key=True)
+
+
+# One product family, in one store, on one day.
 sales_daily = Table(
     "sales_daily",
     metadata,
-    *_source_key(),
-    Column("units_sold", Integer, nullable=False),
-    Column("price_unit", Numeric(10, 2), nullable=False),
-    Column("promotion_flag", Boolean, nullable=False),
-    _batch(),
+    _store(),
+    _family(),
+    _date(),
+    Column("sales", Double, nullable=False),
+    # How many of the family's items were on promotion.
+    Column("onpromotion", Integer, nullable=False),
 )
 
-stock_daily = Table(
-    "stock_daily",
+# Promotions already known for days that have no sales yet.
+planned_promotions = Table(
+    "planned_promotions",
     metadata,
-    *_source_key(),
-    Column("stock_available", Integer, nullable=False),
-    _batch(),
+    _store(),
+    _family(),
+    _date(),
+    Column("onpromotion", Integer, nullable=False),
 )
 
-deliveries = Table(
-    "deliveries",
+store_transactions = Table(
+    "store_transactions",
     metadata,
-    *_source_key(),
-    Column("delivered_qty", Integer, nullable=False),
-    # Kept as it is in the file. Whether it is the supplier lead time is not confirmed yet.
-    Column("delivery_days", Integer, nullable=False),
-    _batch(),
+    _store(),
+    _date(),
+    Column("transactions", Integer, nullable=False),
 )
+
+holidays = Table(
+    "holidays",
+    metadata,
+    _date(),
+    Column("locale_name", String(64), primary_key=True),
+    Column("description", String(128), primary_key=True),
+    Column("type", String(64), nullable=False),
+    # National, Regional or Local. locale_name is the country, state or city it applies to.
+    Column("locale", String(64), nullable=False),
+    # True if the day off was moved to another date, so this one was a normal working day.
+    Column("transferred", Boolean, nullable=False),
+)
+
+oil_prices = Table("oil_prices", metadata, _date(), Column("price", Double))

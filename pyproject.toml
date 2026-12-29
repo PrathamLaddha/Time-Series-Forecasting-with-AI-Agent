@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "inventory-agent"
+version = "0.1.0"
+description = "Sales data, forecasting and reorder tools for an inventory AI agent"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "alembic>=1.13,<2",
+    "cryptography>=42", # PyMySQL needs it for MySQL 8 password sign-in
+    "fastapi>=0.115,<1",
+    "pandas>=2.2,<4",
+    "pandera[pandas]>=0.24,<1",
+    "pydantic-settings>=2.3,<3",
+    "pymysql>=1.1,<2",
+    "sqlalchemy>=2.0.30,<2.1",
+    "uvicorn>=0.30,<1",
+]
+
+[project.optional-dependencies]
+dev = ["httpx2", "pytest>=8", "ruff>=0.6"]
+notebooks = ["jupyter", "lightgbm", "matplotlib", "scikit-learn", "seaborn"]
+
+[project.scripts]
+inventory-agent = "inventory_agent.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/inventory_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

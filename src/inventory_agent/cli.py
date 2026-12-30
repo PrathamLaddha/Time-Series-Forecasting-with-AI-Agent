@@ -165,6 +165,8 @@ def _ask(engine, settings, args: argparse.Namespace) -> int:
 
     # A tool that refuses a request is part of normal work here: the AI corrects the call.
     logging.getLogger("mcp").setLevel(logging.CRITICAL)
+    # The answer already says when the database failed, without a page of details.
+    logging.getLogger("inventory_agent").setLevel(logging.CRITICAL)
 
     async def answer(question: str, conversation: list) -> bool:
         result = await facade.run(question, conversation)

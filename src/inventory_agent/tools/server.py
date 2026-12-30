@@ -148,6 +148,6 @@ def _explain_errors(function: Callable) -> Callable:
         except SQLAlchemyError as error:
             # The details can name the database user and host.
             logger.error("Database error in %s", function.__name__, exc_info=error)
-            raise ToolError("The database request failed. Trying again may not help.") from error
+            raise ToolError("The database request failed. Check that MySQL is running.") from error
 
     return wrapped

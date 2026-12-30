@@ -1,5 +1,6 @@
 """Google Gemini."""
 
+import time
 from typing import Any
 
 import httpx2
@@ -9,6 +10,12 @@ from google.genai import errors, types
 from inventory_agent.query.clients.base import LLMClient, LLMError, Message, Step, Tool, ToolCall
 
 DEFAULT_MODEL = "gemini-3.8-flash"
+# Tried in this order when the chosen model is unavailable, which Google's often are for a while.
+SPARE_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash-lite")
+# How long to leave a model alone after that, so that not every question has to wait for it.
+REST_SECONDS = 300
+# Google's documented stand-in for a signature that another model made.
+NO_SIGNATURE = b"skip_thought_signature_validator"
 # Stopping for any other reason means that the reply is cut off or was refused.
 FINISHED = (None, types.FinishReason.STOP)
 
@@ -16,13 +23,15 @@ FINISHED = (None, types.FinishReason.STOP)
 class GeminiClient(LLMClient):
     def __init__(self, api_key: str, model: str | None = None, base_url: str | None = None):
         self.model = model or DEFAULT_MODEL
+        self._models = [self.model, *(name for name in SPARE_MODELS if name != self.model)]
+        self._resting: dict[str, float] = {}  # model: when to try it again
         self._client = genai.Client(
             api_key=api_key,
             enterprise=False,  # whatever Google's environment variables say
             http_options=types.HttpOptions(
                 base_url=base_url,
-                timeout=90_000,  # milliseconds
-                retry_options=types.HttpRetryOptions(attempts=3, max_delay=20),
+                timeout=60_000,  # milliseconds
+                retry_options=types.HttpRetryOptions(attempts=2, max_delay=5),
             ),
         )
 
@@ -42,36 +51,48 @@ class GeminiClient(LLMClient):
             tools=[types.Tool(function_declarations=declarations)] if tools else None,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        try:
-            response = await self._client.aio.models.generate_content(
-                model=self.model,
-                contents=[_content(message) for message in conversation],
-                config=config,
-            )
-        except errors.APIError as error:
-            raise LLMError(self._explain(error)) from error
-        except httpx2.HTTPError as error:
-            raise LLMError("Gemini could not be reached. Check the internet connection.") from error
-        return _step(response)
+        now = time.monotonic()
+        ready = [name for name in self._models if self._resting.get(name, 0) <= now]
+        for model in ready or self._models:
+            try:
+                response = await self._client.aio.models.generate_content(
+                    model=model,
+                    contents=[_content(message, model) for message in conversation],
+                    config=config,
+                )
+                return _step(response, model)
+            except errors.APIError as error:
+                problem = LLMError(self._explain(error, model))
+                # Limits and outages are per model, so another one may still work.
+                if error.code != 429 and (error.code or 0) < 500:
+                    raise problem from error
+            except httpx2.TimeoutException:
+                problem = LLMError("Gemini took too long to answer. Try again in a few minutes.")
+            except httpx2.HTTPError as error:
+                raise LLMError(
+                    "Gemini could not be reached. Check the internet connection."
+                ) from error
+            self._resting[model] = time.monotonic() + REST_SECONDS
+        raise problem
 
-    def _explain(self, error: errors.APIError) -> str:
+    def _explain(self, error: errors.APIError, model: str) -> str:
         if error.code in (401, 403) or "API key" in (error.message or ""):
             return "Gemini did not accept the API key. Check INVENTORY_GEMINI_API_KEY in .env."
         if error.code == 404:
-            return f"Gemini has no model called {self.model}. Check INVENTORY_LLM_MODEL in .env."
+            return f"Gemini has no model called {model}. Check INVENTORY_LLM_MODEL in .env."
         if error.code == 429:
             return "Gemini's usage limit for this API key is reached. Wait a while, then try again."
         if error.code and error.code >= 500:
-            return "Gemini is not available right now. Try again in a few minutes."
+            return "Gemini's models are all overloaded right now. Try again in a few minutes."
         return f"Gemini refused the request: {error.message}"
 
 
-def _content(message: Message) -> types.Content:
+def _content(message: Message, model: str) -> types.Content:
     if isinstance(message, str):
         return types.Content(role="user", parts=[types.Part(text=message)])
     if isinstance(message, Step):
-        # Unchanged, because it can carry signatures that Gemini checks.
-        return message.raw
+        # Unchanged, because it can carry signatures that the model checks.
+        return message.raw if message.model == model else _without_signatures(message.raw)
     return types.Content(
         role="user",
         parts=[
@@ -87,7 +108,17 @@ def _content(message: Message) -> types.Content:
     )
 
 
-def _step(response: types.GenerateContentResponse) -> Step:
+def _without_signatures(content: types.Content) -> types.Content:
+    """A reply from one model, in the form that another one accepts."""
+    parts = [
+        part.model_copy(update={"thought_signature": NO_SIGNATURE if part.function_call else None})
+        for part in content.parts or []
+        if not part.thought
+    ]
+    return types.Content(role=content.role, parts=parts)
+
+
+def _step(response: types.GenerateContentResponse, model: str) -> Step:
     if not response.candidates:
         raise LLMError("Gemini declined to answer this question.")
     candidate = response.candidates[0]
@@ -104,6 +135,7 @@ def _step(response: types.GenerateContentResponse) -> Step:
         ],
         tokens=(usage and usage.total_token_count) or 0,
         raw=candidate.content,
+        model=model,
     )
 
 

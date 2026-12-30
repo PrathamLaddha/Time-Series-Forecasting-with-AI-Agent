@@ -1,6 +1,7 @@
 """The query engine, with a scripted AI in place of a real one."""
 
 import asyncio
+import base64
 import json
 import threading
 from datetime import date
@@ -187,6 +188,54 @@ def test_gemini_calls_a_tool_and_gets_its_own_reply_back(gemini):
         "response": {"output": '{"sum": 2}'},
     }
     assert "tools" not in sent[1][1]
+
+
+BUSY = (503, {"error": {"code": 503, "message": "High demand.", "status": "UNAVAILABLE"}})
+LIMIT = (429, {"error": {"code": 429, "message": "Quota.", "status": "RESOURCE_EXHAUSTED"}})
+
+
+def test_another_gemini_model_takes_over_when_one_is_unavailable(gemini):
+    client, replies, sent = gemini
+    call = {
+        "functionCall": {"id": "1", "name": "add", "args": {"a": 1}},
+        "thoughtSignature": "c2ln",
+    }
+    # Each model is tried twice.
+    replies += [
+        reply(call),
+        BUSY,
+        BUSY,
+        LIMIT,
+        LIMIT,
+        reply({"text": "Two."}),
+        reply({"text": "3"}),
+    ]
+
+    async def talk():
+        conversation = ["How much?"]
+        step = await client.next_step("", conversation, [ADD])
+        conversation += [step, [ToolResult(step.calls[0], "2")]]
+        second = await client.next_step("", conversation, [ADD])
+        return second, await client.next_step("", ["Again?"], [])
+
+    second, third = asyncio.run(talk())
+    assert (second.text, second.model) == ("Two.", "gemini-3.5-flash-lite")
+    models = [path.split("models/")[1].split(":")[0] for path, _ in sent]
+    assert models == (
+        ["gemini-3.8-flash"] * 3 + ["gemini-3.6-flash"] * 2 + ["gemini-3.5-flash-lite"] * 2
+    )
+    # The first model's signature would be refused by another one.
+    part = sent[5][1]["contents"][1]["parts"][0]
+    assert part["functionCall"] == call["functionCall"]
+    assert base64.b64decode(part["thoughtSignature"]) == b"skip_thought_signature_validator"
+    assert third.text == "3"
+
+
+def test_every_gemini_model_unavailable_is_explained(gemini):
+    client, replies, _ = gemini
+    replies += [BUSY] * 6
+    with pytest.raises(LLMError, match="overloaded"):
+        asyncio.run(client.next_step("", ["Hi"], []))
 
 
 @pytest.mark.parametrize(

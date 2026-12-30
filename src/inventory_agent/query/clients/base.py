@@ -39,6 +39,7 @@ class Step:
     tokens: int = 0
     # The provider's own version of the reply. It must be sent back unchanged.
     raw: Any = None
+    model: str | None = None  # the one that wrote it, if not always the client's own
 
 
 # A conversation is a list of questions (str), replies (Step) and tool results (list[ToolResult]).

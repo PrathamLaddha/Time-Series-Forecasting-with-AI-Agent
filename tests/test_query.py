@@ -11,6 +11,7 @@ import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from inventory_agent import cli
 from inventory_agent.config import Settings
 from inventory_agent.query.clients.base import LLMClient, LLMError, Step, Tool, ToolCall, ToolResult
 from inventory_agent.query.clients.factory import LLMClientFactory
@@ -280,6 +281,15 @@ def test_a_missing_key_is_explained():
     settings = Settings(_env_file=None, db_user="x", db_password="y", gemini_api_key="")
     with pytest.raises(LLMError, match="inventory-agent setup"):
         LLMClientFactory.get_client(settings)
+
+
+def test_the_command_prints_answers_without_bold_marks(server, monkeypatch, capsys):
+    settings = Settings(_env_file=None, db_user="x", db_password="y")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    llm = Script("**GROCERY I** sold **5** units.")
+    monkeypatch.setattr("inventory_agent.query.build_facade", lambda *_: QueryFacade(llm, server))
+    assert cli.main(["ask", "What sold most?"]) == 0
+    assert capsys.readouterr().out == "GROCERY I sold 5 units.\n"
 
 
 def test_setup_changes_only_its_own_lines(tmp_path):

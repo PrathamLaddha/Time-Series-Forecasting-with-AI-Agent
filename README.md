@@ -1,7 +1,7 @@
 # Time-Series-Forecasting-with-AI-Agent
 First ML project on Github :)
 
-Daily sales of 33 product families in 54 stores in Ecuador, from 2013 to 2017, on the way to an AI agent that forecasts sales. The Python package loads the data into MySQL and serves past sales through an API. It also trains a sales forecast and runs it when you ask. The first forecast is in `timeseries.ipynb`.
+Daily sales of 33 product families in 54 stores in Ecuador, from 2013 to 2017, on the way to an AI agent that forecasts sales. The Python package loads the data into MySQL and serves past sales through an API. It also trains a sales forecast and runs it when you ask, and it answers questions in plain language. The first forecast is in `timeseries.ipynb`.
 
 ## Set up
 
@@ -42,10 +42,47 @@ None of the files has stock, deliveries or supplier lead times.
 | `inventory-agent load` | Creates or updates the tables, then loads the source files |
 | `inventory-agent train` | Tests the forecast on past periods, shows its error, then saves a new model |
 | `inventory-agent forecast --days 28` | Forecasts sales now. Add `--store 1` or `--family DAIRY` for part of them, or `--csv out.csv` for daily figures |
+| `inventory-agent setup` | Adds your Gemini API key and a read-only MySQL login, which `ask` uses |
+| `inventory-agent ask "How much dairy did store 1 sell in July 2017?"` | Answers a question. Add `--steps` to see the tools used. Without a question, you can ask several |
+| `inventory-agent mcp` | Offers the same tools to another MCP app, over stdin and stdout |
 | `inventory-agent serve` | Starts the API at http://127.0.0.1:8000 (try `/docs`) |
 | `inventory-agent migrate` | Creates or updates the tables only |
 
 `GET /api/sales?store=1&family=DAIRY&start=2017-08-01&end=2017-08-15` returns sales and promoted items per day. Every filter is optional. It returns up to 1,000 rows, or as many as `limit` says (at most 10,000), and `more` is true if there are others.
+
+`POST /api/ask` with `{"question": "..."}` answers a question too. It returns the answer and the tools it used. The API has no sign-in, so keep it on your own computer.
+
+## Ask questions
+
+1. Get an API key from [Google AI Studio](https://aistudio.google.com/apikey).
+2. Run `inventory-agent setup`. It asks for the key and your MySQL `root` password, which it uses once and does not save. Without the root password everything works except `run_sql`.
+3. Run `inventory-agent ask`.
+
+Your question and the figures needed to answer it are sent to Google. On Gemini's free tier, Google may use them to improve its products.
+
+How a question is answered:
+
+1. `QueryFacade` gives the AI the question, its rules and what the data covers.
+2. The AI picks one of the tools below, and gets the result back. It can do this up to 8 times (`INVENTORY_MAX_TOOL_CALLS`).
+3. It writes the answer from those results. The question, answer and tools used are saved in `question_log`.
+
+| MCP tool | What it does |
+| --- | --- |
+| `describe_data` | Dates, stores, families, and what the data does not have |
+| `get_sales` | Past sales, split by store, city, state, store type, cluster, family or period |
+| `run_forecast` | Runs the model for the days asked, and saves the result in `forecast_runs` and `forecast_values` |
+| `get_accuracy` | How far off the model was in its tests |
+| `run_sql` | One read-only query, for anything else. It stops after 15 seconds and returns up to 200 rows |
+
+The sales end in 2017, so "last month" and "the next 3 months" are counted from their last day.
+
+To add something:
+
+- **A new kind of question:** write a function in `services/` and add it as a tool in `tools/server.py`.
+- **Another AI provider:** write a client beside `query/clients/gemini.py`, then add it to `factory.py` and `config.py`.
+- **Another Gemini model:** set `INVENTORY_LLM_MODEL` in `.env`.
+
+`tests/questions/questions.yaml` has 30 questions with known answers. After a change, run `python tests/questions/ask.py --tools` to check the tools, and `python tests/questions/ask.py` to check the AI's answers. The second one uses your API key.
 
 ## How loading works
 
@@ -79,7 +116,10 @@ src/inventory_agent/
   ingest/      lists, checks and loads the source files
   forecast/    trains, tests and runs the sales forecast
   db/          tables, the view and migrations
-  services/    functions shared by the API and, later, the agent's tools
+  services/    functions shared by the API and the MCP tools
+  tools/       the MCP server
+  query/       the query engine, with one client per AI provider
+  setup.py     adds the API key and the read-only login
   api/         the FastAPI app
 tests/
 ```

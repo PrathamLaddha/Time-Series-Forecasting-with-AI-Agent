@@ -59,6 +59,25 @@ def read_dates(engine: Engine, start: date | None = None, end: date | None = Non
         return pd.DatetimeIndex(sorted(day for (day,) in rows), name="date")
 
 
+def read_first_sales(
+    engine: Engine, stores: list[int], families: list[str], group_by: list[Group]
+) -> pd.DataFrame | None:
+    """The first day that each store, family or both sold anything, whichever `group_by` has."""
+    columns = {"store": "store_nbr", "family": "family"}
+    keys = [name for name in columns if name in group_by]
+    if not keys:
+        return None
+    query = text(
+        f"SELECT {', '.join(f'{columns[name]} AS {name}' for name in keys)}, "
+        "MIN(date) AS first_sale_day FROM sales_daily "
+        "WHERE sales > 0 AND store_nbr IN :stores AND family IN :families "
+        f"GROUP BY {', '.join(columns[name] for name in keys)}"
+    ).bindparams(bindparam("stores", expanding=True), bindparam("families", expanding=True))
+    params = {"stores": stores, "families": families}
+    with engine.connect() as connection:
+        return pd.read_sql(query, connection, params=params, parse_dates=["first_sale_day"])
+
+
 def get_sales(
     engine: Engine,
     scope: Scope,
@@ -117,8 +136,9 @@ def get_sales(
             },
             parse_dates=["date"] if "date" in keys else None,
         ).fillna({"sales": 0, "promoted_items": 0})
+    first_sales = read_first_sales(engine, stores["store"].tolist(), families, group_by)
     return {
         "first_day": f"{dates[0]:%Y-%m-%d}",
         "last_day": f"{dates[-1]:%Y-%m-%d}",
-        **add_up(rows, dates, stores, group_by, order, limit),
+        **add_up(rows, dates, stores, group_by, order, limit, first_sales),
     }

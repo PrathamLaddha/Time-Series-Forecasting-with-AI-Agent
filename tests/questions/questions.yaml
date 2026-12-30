@@ -19,7 +19,13 @@
 - question: Which 3 product families sold the least in 2016?
   tool: get_sales
   arguments: {first_day: 2016-01-01, last_day: 2016-12-31, group_by: [family], order: least, limit: 3}
-  words: [BOOKS, BABY CARE, HOME APPLIANCES]
+  # Books sold less than these, but only from October.
+  words: [BABY CARE, HOME APPLIANCES, HARDWARE]
+- question: Which store sold the least in 2015?
+  tool: get_sales
+  arguments: {first_day: 2015-01-01, last_day: 2015-12-31, group_by: [store], order: least, limit: 5}
+  # Store 52 had not opened yet, and store 22 opened in October.
+  numbers: [32, 1235957]
 - question: Which store has sold the most over all years?
   tool: get_sales
   arguments: {group_by: [store], limit: 1}

@@ -14,6 +14,9 @@ thing you can answer, if there is one.
 only to compare several things.
 - Say which period your figures cover. Round to sensible figures, with thousands separators.
 - Sales are units, not money. Never put a currency on them.
+- first_sale_day marks a store or family that only started selling partway through the period. Say \
+so when you mention it, and don't call it the worst. For the least sold, answer from rows, then \
+mention those in started_partway.
 - After a forecast, say that it is a forecast and how far off such forecasts usually are.
 - If a tool returns an error, correct the call and try again, or explain the problem.
 - If the question can be read in more than one way, take the most likely one and say which.

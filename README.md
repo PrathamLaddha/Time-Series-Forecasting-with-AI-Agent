@@ -74,6 +74,8 @@ How a question is answered:
 | `get_accuracy` | How far off the model was in its tests |
 | `run_sql` | One read-only query, for anything else. It stops after 15 seconds and returns up to 200 rows |
 
+A store or family that started selling partway through a period is marked with its first day, and is listed apart when you ask what sold the least.
+
 The sales end in 2017, so "last month" and "the next 3 months" are counted from their last day.
 
 To add something:
@@ -82,7 +84,7 @@ To add something:
 - **Another AI provider:** write a client beside `query/clients/gemini.py`, then add it to `factory.py` and `config.py`.
 - **Another Gemini model:** set `INVENTORY_LLM_MODEL` in `.env`. If the model is overloaded or over its limit, the next one in `SPARE_MODELS` in `gemini.py` answers instead.
 
-`tests/questions/questions.yaml` has 30 questions with known answers. After a change, run `python tests/questions/ask.py --tools` to check the tools, and `python tests/questions/ask.py` to check the AI's answers. The second one uses your API key.
+`tests/questions/questions.yaml` has 31 questions with known answers. After a change, run `python tests/questions/ask.py --tools` to check the tools, and `python tests/questions/ask.py` to check the AI's answers. The second one uses your API key.
 
 ## How loading works
 

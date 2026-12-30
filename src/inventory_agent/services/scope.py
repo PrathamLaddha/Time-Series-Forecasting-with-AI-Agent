@@ -20,6 +20,8 @@ STORE_GROUPS = get_args(StoreGroup)
 TIME_GROUPS = get_args(TimeGroup)
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 MAX_ROWS = 200
+# A first sale this soon after the period starts is not a late start. Stores close on 1 January.
+GRACE = pd.Timedelta(days=7)
 
 
 @dataclass
@@ -92,11 +94,14 @@ def add_up(
     group_by: list[Group],
     order: Order | None = None,
     limit: int = 50,
+    first_sales: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Total `rows` by the groups asked for.
 
     `rows` has `sales`, and whichever of `store`, `family` and `date` the groups need. `dates` are
-    the days in the period that have figures, which the averages divide by.
+    the days in the period that have figures, which the averages divide by. `first_sales` says when
+    each group sold for the first time, in `first_sale_day`. Those that started partway through the
+    period are marked, averaged from that day, and kept out of a ranking of the least sold.
     """
     group_by = list(dict.fromkeys(group_by))
     total = float(rows["sales"].sum())
@@ -120,7 +125,16 @@ def add_up(
         totals = totals.merge(days, on=times)
     else:
         totals["days"] = len(dates)
-    totals["average_per_day"] = totals["sales"] / totals["days"]
+    late = pd.Series(False, index=totals.index)
+    if first_sales is not None:
+        totals = totals.merge(first_sales, how="left")
+        # Without any first sale, it never sold at all.
+        late = ~(totals["first_sale_day"] <= dates[0] + GRACE)
+        if not times:
+            selling = [int((dates >= day).sum()) for day in totals["first_sale_day"]]
+            totals["days"] = totals["days"].where(~late, selling)
+    # No days means no sales either.
+    totals["average_per_day"] = totals["sales"] / totals["days"].clip(lower=1)
     if total:
         totals["percent_of_total"] = 100 * totals["sales"] / total
 
@@ -128,14 +142,27 @@ def add_up(
         totals = totals.sort_values(times + [name for name in group_by if name not in times])
     else:
         totals = totals.sort_values("sales", ascending=order == "least", kind="stable")
-    shown = totals.head(max(1, min(limit, MAX_ROWS)))
-    decimals = {"sales": 2, "average_per_day": 2, "percent_of_total": 1}
-    shown = shown.round({name: n for name, n in decimals.items() if name in shown})
-    for name in times:
-        shown[name] = shown[name].astype(str)
-    result["rows"] = shown.to_dict(orient="records")
+    late = late[totals.index]
+    limit = max(1, min(limit, MAX_ROWS))
+    if order == "least" and not times and late.any():
+        result["started_partway"] = _records(totals[late].head(limit), late, times)
+        totals = totals[~late]
+    result["rows"] = _records(totals.head(limit), late, times)
     result["rows_in_all"] = len(totals)
     return result
+
+
+def _records(rows: pd.DataFrame, late: pd.Series, times: list[str]) -> list[dict[str, Any]]:
+    decimals = {"sales": 2, "average_per_day": 2, "percent_of_total": 1}
+    rows = rows.round({name: n for name, n in decimals.items() if name in rows})
+    for name in times:
+        rows[name] = rows[name].astype(str)
+    records = rows.to_dict(orient="records")
+    for record, started_late in zip(records, late[rows.index], strict=True):
+        day = record.pop("first_sale_day", None)
+        if started_late:
+            record["first_sale_day"] = "never" if pd.isna(day) else f"{day:%Y-%m-%d}"
+    return records
 
 
 def _period(dates: pd.Series, name: TimeGroup) -> pd.Series:

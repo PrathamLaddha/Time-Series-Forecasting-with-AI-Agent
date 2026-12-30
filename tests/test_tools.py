@@ -125,6 +125,34 @@ def test_get_sales_splits_by_time_and_averages_over_its_days(server):
     ]
 
 
+def test_a_store_that_opened_partway_is_not_the_least_sold(server, loaded):
+    with loaded.begin() as connection:
+        # Manta opens on 11 August. Its zeros before that day stay, as in the real data.
+        connection.execute(
+            text("UPDATE sales_daily SET sales = 0 WHERE store_nbr = 2 AND date < '2017-08-11'")
+        )
+    august = {"first_day": "2017-08-01", "last_day": "2017-08-15", "group_by": ["store"]}
+    result = call(server, "get_sales", **august, order="least")
+    assert [(row["store"], row["sales"]) for row in result["rows"]] == [(1, 225)]
+    assert "first_sale_day" not in result["rows"][0]
+    late = result["started_partway"][0]
+    assert (late["store"], late["first_sale_day"]) == (2, "2017-08-11")
+    assert (late["sales"], late["days"], late["average_per_day"]) == (150, 5, 30)
+
+    ranked = call(server, "get_sales", **august)["rows"]
+    assert [(row["store"], row.get("first_sale_day")) for row in ranked] == [
+        (1, None),
+        (2, "2017-08-11"),
+    ]
+    # A period before it opened.
+    july = {"first_day": "2017-07-01", "last_day": "2017-07-31", "group_by": ["store"]}
+    late = call(server, "get_sales", **july, order="least")["started_partway"][0]
+    assert (late["sales"], late["days"], late["average_per_day"]) == (0, 0, 0)
+    # A family that a store never sold.
+    never = {"stores": [2], "families": ["PRODUCE"], "group_by": ["store"]}
+    assert call(server, "get_sales", **never)["rows"][0]["first_sale_day"] == "never"
+
+
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [

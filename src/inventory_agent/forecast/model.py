@@ -9,79 +9,98 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from inventory_agent.forecast import season
-from inventory_agent.forecast.features import FEATURES, MAX_DAYS_AHEAD, actual, build
+from inventory_agent.forecast.data import Data
+from inventory_agent.forecast.features import CATEGORIES, MAX_DAYS_AHEAD, YEAR, Features
 
 SETTINGS = {
-    "objective": "regression",
-    "learning_rate": 0.03,
-    "num_leaves": 15,
+    "objective": "tweedie",  # suits sales, which are often zero and sometimes very large
+    "tweedie_variance_power": 1.2,
+    "learning_rate": 0.05,
+    "num_leaves": 63,
     "min_data_in_leaf": 200,
-    "bagging_fraction": 0.7,
+    "bagging_fraction": 0.8,
     "bagging_freq": 1,
-    "feature_fraction": 0.7,
+    "feature_fraction": 0.8,
     "seed": 0,
     "deterministic": True,
     "force_row_wise": True,
     "verbosity": -1,
 }
-ROUNDS = 300
-# Practise forecasting from one day in every seven. Using every day adds time, not information.
+ROUNDS = 250
+# Practise forecasting from one day a week over the last two years, for a few random days ahead of
+# each. Every day and distance would be about 100 million rows.
+TRAINING_DAYS = 2 * 365
 DAYS_BETWEEN_ORIGINS = 7
+DISTANCES_PER_ORIGIN = 3
 
 
-@dataclass
-class Model:
-    curves: season.Curves  # the yearly curve of each category
-    booster: lgb.Booster  # what is left once the curve is taken out
+def train(data: Data) -> lgb.Booster:
+    """Learn from every sale in `data`. Nothing after its last day is used."""
+    features = Features(data)
+    last = len(data.sales) - 1
+    random = np.random.default_rng(0)
+    origins = np.arange(last - 1, max(last - TRAINING_DAYS, YEAR), -DAYS_BETWEEN_ORIGINS)
+    if not len(origins):
+        raise ValueError("Training needs more than a year of sales.")
+    columns = np.arange(data.sales.shape[1])
+    origin = np.repeat(origins, len(columns) * DISTANCES_PER_ORIGIN)
+    series = np.tile(np.repeat(columns, DISTANCES_PER_ORIGIN), len(origins))
+    ahead = random.integers(1, MAX_DAYS_AHEAD + 1, len(origin))
+    past = origin + ahead <= last
+    origin, series, ahead = origin[past], series[past], ahead[past]
+    sold, level = features.sales[origin + ahead, series], features.level(origin, series)
+    known = ~np.isnan(sold) & ~np.isnan(level)
+    origin, series, ahead = origin[known], series[known], ahead[known]
+    # Hide half of the promotions, so that the model also learns to do without a plan.
+    rows = features.build(origin, series, ahead, random.random(len(origin)) < 0.5)
+    label, weight = sold[known] / level[known], level[known]
+    dataset = lgb.Dataset(rows, label=label, weight=weight, categorical_feature=CATEGORIES)
+    return lgb.train(SETTINGS, dataset, num_boost_round=ROUNDS)
 
 
-def train(history: pd.DataFrame, categories: pd.Series) -> Model:
-    """Learn from every sale in `history`. Nothing after its last day is used."""
-    curves = season.fit(history, categories)
-    history = history / season.factors(curves, categories, history.index, history.columns)
-    origins = history.index[::-1][1::DAYS_BETWEEN_ORIGINS][::-1]
-    rows = build(history, origins, range(1, MAX_DAYS_AHEAD + 1))
-    sold = actual(history, rows)
-    known = ~np.isnan(sold)
-    if not known.any():
-        raise ValueError("There is not enough sales history to train on.")
-    data = lgb.Dataset(rows.loc[known, FEATURES], label=sold[known])
-    return Model(curves, lgb.train(SETTINGS, data, num_boost_round=ROUNDS))
+def recent_weekdays(sales: pd.DataFrame, days: int) -> np.ndarray:
+    """The average of the last four weeks, by weekday, repeated for `days` days."""
+    weeks = sales.iloc[-28:].to_numpy().reshape(4, 7, -1)
+    known = (~np.isnan(weeks)).sum(axis=0)
+    week = np.nansum(weeks, axis=0) / np.maximum(known, 1)
+    return week[np.arange(days) % 7]
 
 
-def predict(model: Model, history: pd.DataFrame, categories: pd.Series, days: int) -> pd.DataFrame:
-    """Units for the `days` days after `history` ends, for products with enough recent sales."""
-    last = history.index[-1]
-    dates = pd.date_range(history.index[0], last + pd.Timedelta(days=days))
-    factors = season.factors(model.curves, categories, dates, history.columns)
-    rows = build(history / factors.loc[:last], history.index[-1:], range(1, days + 1))
-    units = model.booster.predict(rows[FEATURES]) * actual(factors, rows)
-    return rows[["origin", "date", "sku", "days_ahead"]].assign(units=np.clip(units, 0, None))
+def predict(model: lgb.Booster, data: Data, days: int) -> pd.DataFrame:
+    """Sales for the `days` days after `data` ends, with a column per store and family."""
+    features = Features(data)
+    count = data.sales.shape[1]
+    origin = np.full(days * count, len(data.sales) - 1)
+    series = np.tile(np.arange(count), days)
+    ahead = np.repeat(np.arange(1, days + 1), count)
+    level = features.level(origin, series)
+    ratio = model.predict(features.build(origin, series, ahead))
+    # A store that has stopped selling a family has no level, and is expected to sell none.
+    learned = np.nan_to_num(ratio * level)
+    # Averaging with the recent weekdays gave better totals in the tests than either alone.
+    values = (learned.reshape(days, count) + recent_weekdays(data.sales, days)) / 2
+    dates = pd.date_range(data.sales.index[-1] + pd.Timedelta(days=1), periods=days, name="date")
+    return pd.DataFrame(values, index=dates, columns=data.sales.columns)
 
 
 def forecast(
-    model: Model,
-    history: pd.DataFrame,
-    categories: pd.Series,
-    days: int,
-    skus: list[str] | None = None,
+    model: lgb.Booster, data: Data, days: int, store: int | None = None, family: str | None = None
 ) -> pd.DataFrame:
-    """Units per product per day, for the `days` days after the last day in `history`.
-
-    A product needs sales on at least 14 of the last 28 days. Asking for one that has not raises
-    an error; when no products are named, those without enough sales are left out.
-    """
+    """One row per day, store and family, for the `days` days after the last day of sales."""
     if not 1 <= days <= MAX_DAYS_AHEAD:
         raise ValueError(f"Ask for 1 to {MAX_DAYS_AHEAD} days.")
-    if unknown := sorted(set(skus or []) - set(history.columns)):
-        raise ValueError(f"No such product: {', '.join(unknown)}")
-    rows = predict(model, history, categories, days)
-    if skus:
-        rows = rows[rows["sku"].isin(skus)]
-        if short := sorted(set(skus) - set(rows["sku"])):
-            raise ValueError(f"Not enough recent sales to forecast: {', '.join(short)}")
-    return rows[["date", "sku", "units"]].astype({"sku": object}).reset_index(drop=True)
+    series = data.sales.columns
+    if store is not None and store not in series.unique("store_nbr"):
+        raise ValueError(f"No such store: {store}")
+    if family is not None and family not in series.unique("family"):
+        raise ValueError(f"No such family: {family}. Use one of: {', '.join(series.unique(1))}")
+    wide = predict(model, data, days)
+    rows = wide.melt(ignore_index=False, value_name="sales").reset_index()
+    if store is not None:
+        rows = rows[rows["store_nbr"] == store]
+    if family is not None:
+        rows = rows[rows["family"] == family]
+    return rows.sort_values(["date", "store_nbr", "family"], ignore_index=True)
 
 
 @dataclass
@@ -89,36 +108,30 @@ class ModelInfo:
     model_id: str
     trained_at: str
     data_until: str
-    products: int
     errors: list[dict]  # from the backtest: one entry per test distance
 
 
-def save(model: Model, history: pd.DataFrame, errors: pd.DataFrame, folder: Path) -> Path:
+def save(model: lgb.Booster, data: Data, errors: pd.DataFrame, folder: Path) -> Path:
     """Write the model to its own new folder. Earlier models are kept."""
     now = datetime.now(UTC)
     info = ModelInfo(
-        model_id=now.strftime("%Y%m%dT%H%M%S%fZ"),
+        model_id=now.strftime("store-sales-%Y%m%dT%H%M%S%fZ"),
         trained_at=now.isoformat(timespec="seconds"),
-        data_until=f"{history.index[-1]:%Y-%m-%d}",
-        products=len(history.columns),
+        data_until=f"{data.sales.index[-1]:%Y-%m-%d}",
         errors=errors.to_dict(orient="records"),
     )
     path = folder / info.model_id
     path.mkdir(parents=True)
-    model.booster.save_model(path / "model.txt")
-    (path / "season.json").write_text(json.dumps(model.curves, indent=2))
+    model.save_model(path / "model.txt")
     # Written last: a folder without info.json is an unfinished save, and is ignored.
     (path / "info.json").write_text(json.dumps(asdict(info), indent=2))
     return path
 
 
-def load_latest(folder: Path) -> tuple[Model, ModelInfo]:
-    saved = sorted(folder.glob("*/info.json"))
+def load_latest(folder: Path) -> tuple[lgb.Booster, ModelInfo]:
+    # The prefix leaves out models for other data, which earlier versions saved here.
+    saved = sorted(folder.glob("store-sales-*/info.json"))
     if not saved:
         raise ValueError(f"No trained model in {folder}. Run `inventory-agent train` first.")
-    info = ModelInfo(**json.loads(saved[-1].read_text()))
-    curves = saved[-1].with_name("season.json")
-    if not curves.exists():
-        raise ValueError("The saved model is from an older version. Run `inventory-agent train`.")
-    booster = lgb.Booster(model_file=saved[-1].with_name("model.txt"))
-    return Model({k: tuple(v) for k, v in json.loads(curves.read_text()).items()}, booster), info
+    model = lgb.Booster(model_file=saved[-1].parent / "model.txt")
+    return model, ModelInfo(**json.loads(saved[-1].read_text()))

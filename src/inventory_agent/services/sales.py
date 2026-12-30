@@ -7,20 +7,27 @@ from sqlalchemy import Engine, text
 
 
 def get_daily_sales(
-    engine: Engine, sku: str | None = None, on: date | None = None
+    engine: Engine,
+    store: int | None = None,
+    family: str | None = None,
+    start: date | None = None,
+    end: date | None = None,
+    limit: int = 1000,
 ) -> list[dict[str, Any]]:
-    """Units sold, stock and deliveries per product per day, oldest first."""
+    """Sales per store, product family and day, oldest first. `start` and `end` are included."""
+    filters = {
+        "store_nbr = :store": store,
+        "family = :family": family,
+        "date >= :start": start,
+        "date <= :end": end,
+    }
+    used = {rule: value for rule, value in filters.items() if value is not None}
+    where = f"WHERE {' AND '.join(used)} " if used else ""
+    params = {rule.split(":")[1]: value for rule, value in used.items()}
     query = (
-        "SELECT date, sku, units_sold, stock_available, delivered_qty "
-        "FROM v_product_daily WHERE 1=1"
+        f"SELECT date, store_nbr, city, family, sales, onpromotion FROM v_sales {where}"
+        "ORDER BY date, store_nbr, family LIMIT :limit"
     )
-    params: dict[str, Any] = {}
-    if sku:
-        query += " AND sku = :sku"
-        params["sku"] = sku
-    if on:
-        query += " AND date = :on"
-        params["on"] = on
     with engine.connect() as connection:
-        rows = connection.execute(text(query + " ORDER BY date, sku"), params)
+        rows = connection.execute(text(query), {**params, "limit": limit})
         return [dict(row) for row in rows.mappings()]

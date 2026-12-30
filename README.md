@@ -1,7 +1,7 @@
 # Time-Series-Forecasting-with-AI-Agent
 First ML project on Github :)
 
-Daily sales for 30 products, on the way to an AI agent that forecasts sales and suggests reorders. The Python package loads the sales file into MySQL and serves past sales through an API. It also trains a sales forecast and runs it when you ask.
+Daily sales of 33 product families in 54 stores in Ecuador, from 2013 to 2017, on the way to an AI agent that forecasts sales. The Python package loads the data into MySQL and serves past sales through an API. It also trains a sales forecast and runs it when you ask. The first forecast is in `timeseries.ipynb`.
 
 ## Set up
 
@@ -17,50 +17,58 @@ cp .env.example .env
 Create a MySQL user for the project instead of using `root`. Choose your own password:
 
 ```sql
-CREATE DATABASE IF NOT EXISTS FMCG_DB;
+CREATE DATABASE store_sales;
 CREATE USER 'inventory_app'@'localhost' IDENTIFIED BY '<your password>';
-GRANT ALL ON FMCG_DB.* TO 'inventory_app'@'localhost';
+GRANT ALL ON store_sales.* TO 'inventory_app'@'localhost';
 ```
 
-Put that password in `.env`, and put the sales file at `data/FMCG_2022_2024.csv`. Git ignores both.
+If the user already exists, skip `CREATE USER`. Put the password in `.env`, and put the source files in `data/`. Git ignores both.
+
+| File | What it holds | Needed |
+| --- | --- | --- |
+| `stores.csv` | City, state, type and cluster of each store | Yes |
+| `train.csv` | Sales and promoted items per store, family and day | Yes |
+| `test.csv` | Promotions planned for the 16 days after the sales end | No |
+| `transactions.csv` | Number of sales receipts per store and day | No |
+| `holidays_events.csv` | National, regional and local holidays and events | No |
+| `oil.csv` | Daily oil price | No |
+
+None of the files has stock, deliveries or supplier lead times.
 
 ## Use
 
 | Command | What it does |
 | --- | --- |
-| `inventory-agent load` | Creates or updates the tables, then loads the sales file |
+| `inventory-agent load` | Creates or updates the tables, then loads the source files |
 | `inventory-agent train` | Tests the forecast on past periods, shows its error, then saves a new model |
-| `inventory-agent forecast --days 90` | Forecasts every product now. Add `--sku MI-006` for one, or `--csv out.csv` for daily figures |
+| `inventory-agent forecast --days 28` | Forecasts sales now. Add `--store 1` or `--family DAIRY` for part of them, or `--csv out.csv` for daily figures |
 | `inventory-agent serve` | Starts the API at http://127.0.0.1:8000 (try `/docs`) |
 | `inventory-agent migrate` | Creates or updates the tables only |
 
-`GET /api/sales?sku=MI-006&date=2024-12-31` returns units sold, stock and deliveries for a product on a day. Both filters are optional.
-
-To use the notebooks with the same settings, run `pip install -e ".[notebooks]"` and start Jupyter from this folder.
+`GET /api/sales?store=1&family=DAIRY&start=2017-08-01&end=2017-08-15` returns sales and promoted items per day. Every filter is optional. It returns up to 1,000 rows, or as many as `limit` says (at most 10,000), and `more` is true if there are others.
 
 ## How loading works
 
 - Loading the same file twice changes nothing. A newer file adds rows and corrects existing ones, and never deletes any.
-- Bad rows are written to `<file name>.rejected.csv` with the reason. If more than 2% are bad, nothing is loaded.
-- Two rows with the same date, product, region, channel and pack type stop the load, because keeping one would lose sales.
-- Negative units, stock and deliveries are loaded as they are, and counted in the output.
+- Bad rows are written to `<file name>.rejected.csv` with the reason. If more than 2% of a file's rows are bad, that file is not loaded.
+- Two rows for the same thing, such as one store, family and day, stop that file, because keeping one would lose figures.
 
 ## How forecasting works
 
 - Nothing is forecast ahead of time. `forecast` runs the model when you call it, for the days after the last day of sales in the database, up to 92 days.
-- Each category has a yearly curve: one Fourier wave, fitted by a small regression. `train` divides sales by it, LightGBM learns what is left, and `forecast` multiplies the curve back in. A category needs a year of sales before it gets a curve.
-- The model's inputs are averages of past sales (last 7, 28 and 91 days, and the same season last year), the calendar and how long the product has been on sale. All of them are known on the day the forecast is made.
-- A product's history starts at its first sale. Negative units count as zero here; the database keeps them as they are.
-- `train` measures error honestly: it picks six past days, trains on the sales up to each one, and compares the next 90 days with what really sold. A model that does not beat "same as last week" at 7, 28 and 90 days is not saved.
+- One LightGBM model learns from every store and family. Its forecast is averaged with the last four weeks' sales by weekday, which made totals more accurate.
+- The month after the April 2016 earthquake is left out of what the model learns from.
+- LightGBM's inputs are recent averages, the same weeks last year, the store, the calendar, holidays kept in that store's area, and promotions where they are planned.
+- `train` picks six past days, trains on the sales up to each one, and compares the next 90 days with what really sold. A model that does not beat "same as last week" at 7, 28 and 90 days is not saved.
 - Each model goes in its own folder in `models/`, with its error and the last day of data it saw. `forecast` uses the newest.
 
-Error on `FMCG_2022_2024.csv`, as a share of units sold:
+Error on this data, as a share of sales:
 
-| First | Per product per day: model | Same as last week | Per product, period total: model | Same as last week |
-| --- | --- | --- | --- | --- |
-| 7 days | 19.6% | 27.4% | 8.3% | 11.5% |
-| 28 days | 18.9% | 27.0% | 4.5% | 9.4% |
-| 90 days | 19.2% | 29.1% | 3.3% | 13.0% |
+| First | Per store and family, single day: model | Same as last week | Last four weeks by weekday | Period total: model | Same as last week | Last four weeks by weekday |
+| --- | --- | --- | --- | --- | --- | --- |
+| 7 days | 12.5% | 18.1% | 14.2% | 6.7% | 9.0% | 7.6% |
+| 28 days | 15.1% | 20.8% | 18.0% | 7.8% | 11.1% | 8.9% |
+| 90 days | 17.2% | 22.0% | 19.7% | 8.6% | 10.4% | 9.0% |
 
 ## Code
 
@@ -68,15 +76,15 @@ Error on `FMCG_2022_2024.csv`, as a share of units sold:
 src/inventory_agent/
   config.py    settings from .env
   cli.py       the inventory-agent command
-  ingest/      reads and checks the sales file, then loads it
+  ingest/      lists, checks and loads the source files
   forecast/    trains, tests and runs the sales forecast
-  db/          tables, views and migrations
+  db/          tables, the view and migrations
   services/    functions shared by the API and, later, the agent's tools
   api/         the FastAPI app
 tests/
 ```
 
-Code that reads data uses the views: `v_sales` has every source row, and `v_product_daily` has one row per product per day.
+Code that reads sales uses the view `v_sales`, which adds each store's details.
 
 ## Test
 

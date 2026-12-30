@@ -5,7 +5,7 @@ import logging
 from functools import lru_cache
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
@@ -35,14 +35,19 @@ def database_error(request: Request, error: SQLAlchemyError) -> JSONResponse:
 @app.get("/api/sales")
 def read_sales(
     engine: Annotated[Engine, Depends(get_engine)],
-    sku: str | None = None,
-    date: datetime.date | None = None,
+    store: int | None = None,
+    family: str | None = None,
+    start: datetime.date | None = None,
+    end: datetime.date | None = None,
+    limit: Annotated[int, Query(ge=1, le=10_000)] = 1000,
 ) -> dict[str, Any]:
-    rows = get_daily_sales(engine, sku=sku, on=date)
+    # One row more than asked for shows whether there are others.
+    rows = get_daily_sales(engine, store, family, start, end, limit + 1)
     if not rows:
         return {
             "status": "not_found",
             "message": "No sales records match your criteria.",
             "data": [],
         }
-    return {"status": "success", "count": len(rows), "data": rows}
+    data = rows[:limit]
+    return {"status": "success", "count": len(data), "more": len(rows) > limit, "data": data}

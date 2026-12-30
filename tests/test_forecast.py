@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from inventory_agent.forecast import backtest, model, season
+from inventory_agent.forecast import backtest, model
 from inventory_agent.forecast.data import Data, day_types, disaster_days, on_sale, usual_sales
 from inventory_agent.forecast.features import Features
 
@@ -62,31 +62,10 @@ def test_holidays_apply_only_where_they_are_kept():
     assert DAYS[events == 1].tolist() == disaster_days(HOLIDAYS).tolist()
 
 
-def test_curve_finds_the_season_of_each_family(data):
-    curves = season.fit(data.sales)
-    assert curves["DAIRY"] == pytest.approx((0.4, 0), abs=0.02)
-    assert curves["GRILL"] == pytest.approx((0, 0), abs=0.02)
-
-
-def test_curve_survives_the_earthquake_days_that_are_left_out(data):
-    days = pd.date_range("2016-04-16", "2016-05-16")
-    quake = HOLIDAYS.iloc[[0] * len(days)].assign(date=days)
-    sales = data.sales.copy()
-    sales.loc[days] *= 3
-    sales = usual_sales(Data(sales, data.promotions, STORES, quake))
-    assert sales.loc[days].isna().all(axis=None)
-    assert season.fit(sales)["DAIRY"] == pytest.approx((0.4, 0), abs=0.02)
-
-
-def test_curve_ignores_sales_before_a_jump_and_needs_two_years_after_it(data):
-    dairy = data.sales.columns.get_level_values("family") == "DAIRY"
-    early, late = data.sales.copy(), data.sales.copy()
-    early.loc[:"2014-06-30", dairy] /= 50
-    late.loc[:"2015-06-30", dairy] /= 50
-    assert season.fit(early)["DAIRY"] == pytest.approx((0.4, 0), abs=0.02)
-    curves = season.fit(late)
-    assert set(curves) == {"GRILL"}
-    assert (season.factors(curves, DAYS, SERIES).loc[:, dairy] == 1).all(axis=None)
+def test_earthquake_days_are_left_out_of_what_is_learned(data):
+    sales = usual_sales(data)
+    assert sales.loc["2016-04-16"].isna().all()
+    assert sales.isna().to_numpy().sum() == len(SERIES)
 
 
 def test_inputs_use_nothing_after_the_origin(data):
@@ -94,14 +73,11 @@ def test_inputs_use_nothing_after_the_origin(data):
     changed.sales.iloc[1001:] = 1e6
     ahead = np.repeat(np.arange(1, 93), 6)
     where = np.full(len(ahead), 1000), np.tile(np.arange(6), 92), ahead
-    curves = {"DAIRY": (0.4, 0.0)}
-    pd.testing.assert_frame_equal(
-        Features(data, curves).build(*where), Features(changed, curves).build(*where)
-    )
+    pd.testing.assert_frame_equal(Features(data).build(*where), Features(changed).build(*where))
 
 
 def test_inputs_are_what_they_say(data):
-    row = Features(data, {}).build(np.array([1000]), np.array([2]), np.array([10])).iloc[0]
+    row = Features(data).build(np.array([1000]), np.array([2]), np.array([10])).iloc[0]
     sales = data.sales.iloc[:, 2]
     level = sales.iloc[973:1001].mean() + 0.1
     assert row["log_level"] == pytest.approx(np.log(level))

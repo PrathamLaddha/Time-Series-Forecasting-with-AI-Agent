@@ -56,8 +56,7 @@ None of the files has stock, deliveries or supplier lead times.
 ## How forecasting works
 
 - Nothing is forecast ahead of time. `forecast` runs the model when you call it, for the days after the last day of sales in the database, up to 92 days.
-- Each product family has a yearly curve: one Fourier wave, fitted by a small regression. `train` divides sales by it, LightGBM learns what is left, and `forecast` multiplies the curve back in. The result is averaged with the last four weeks' sales by weekday, which made totals more accurate.
-- A family gets a curve only after two years of steady sales. Several families jumped between 2013 and 2015, and a curve would mistake that for a season.
+- One LightGBM model learns from every store and family. Its forecast is averaged with the last four weeks' sales by weekday, which made totals more accurate.
 - The month after the April 2016 earthquake is left out of what the model learns from.
 - LightGBM's inputs are recent averages, the same weeks last year, the store, the calendar, holidays kept in that store's area, and promotions where they are planned.
 - `train` picks six past days, trains on the sales up to each one, and compares the next 90 days with what really sold. A model that does not beat "same as last week" at 7, 28 and 90 days is not saved.
@@ -67,11 +66,9 @@ Error on this data, as a share of sales:
 
 | First | Per store and family, single day: model | Same as last week | Last four weeks by weekday | Period total: model | Same as last week | Last four weeks by weekday |
 | --- | --- | --- | --- | --- | --- | --- |
-| 7 days | 12.5% | 18.1% | 14.2% | 6.8% | 9.0% | 7.6% |
+| 7 days | 12.5% | 18.1% | 14.2% | 6.7% | 9.0% | 7.6% |
 | 28 days | 15.1% | 20.8% | 18.0% | 7.8% | 11.1% | 8.9% |
-| 90 days | 17.3% | 22.0% | 19.7% | 8.7% | 10.4% | 9.0% |
-
-The yearly curves make no measurable difference here: the same tests without them give 17.2% and 8.6% at 90 days, within the change from one random seed to another.
+| 90 days | 17.2% | 22.0% | 19.7% | 8.6% | 10.4% | 9.0% |
 
 ## Code
 

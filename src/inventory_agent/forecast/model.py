@@ -9,8 +9,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from inventory_agent.forecast import season
-from inventory_agent.forecast.data import Data, usual_sales
+from inventory_agent.forecast.data import Data
 from inventory_agent.forecast.features import CATEGORIES, MAX_DAYS_AHEAD, YEAR, Features
 
 SETTINGS = {
@@ -35,16 +34,9 @@ DAYS_BETWEEN_ORIGINS = 7
 DISTANCES_PER_ORIGIN = 3
 
 
-@dataclass
-class Model:
-    curves: season.Curves  # the yearly curve of each family
-    booster: lgb.Booster  # what is left once the curve is taken out
-
-
-def train(data: Data) -> Model:
+def train(data: Data) -> lgb.Booster:
     """Learn from every sale in `data`. Nothing after its last day is used."""
-    curves = season.fit(usual_sales(data))
-    features = Features(data, curves)
+    features = Features(data)
     last = len(data.sales) - 1
     random = np.random.default_rng(0)
     origins = np.arange(last - 1, max(last - TRAINING_DAYS, YEAR), -DAYS_BETWEEN_ORIGINS)
@@ -63,7 +55,7 @@ def train(data: Data) -> Model:
     rows = features.build(origin, series, ahead, random.random(len(origin)) < 0.5)
     label, weight = sold[known] / level[known], level[known]
     dataset = lgb.Dataset(rows, label=label, weight=weight, categorical_feature=CATEGORIES)
-    return Model(curves, lgb.train(SETTINGS, dataset, num_boost_round=ROUNDS))
+    return lgb.train(SETTINGS, dataset, num_boost_round=ROUNDS)
 
 
 def recent_weekdays(sales: pd.DataFrame, days: int) -> np.ndarray:
@@ -74,17 +66,17 @@ def recent_weekdays(sales: pd.DataFrame, days: int) -> np.ndarray:
     return week[np.arange(days) % 7]
 
 
-def predict(model: Model, data: Data, days: int) -> pd.DataFrame:
+def predict(model: lgb.Booster, data: Data, days: int) -> pd.DataFrame:
     """Sales for the `days` days after `data` ends, with a column per store and family."""
-    features = Features(data, model.curves)
+    features = Features(data)
     count = data.sales.shape[1]
     origin = np.full(days * count, len(data.sales) - 1)
     series = np.tile(np.arange(count), days)
     ahead = np.repeat(np.arange(1, days + 1), count)
     level = features.level(origin, series)
-    ratio = model.booster.predict(features.build(origin, series, ahead))
+    ratio = model.predict(features.build(origin, series, ahead))
     # A store that has stopped selling a family has no level, and is expected to sell none.
-    learned = np.nan_to_num(ratio * level * features.factors[origin + ahead, series])
+    learned = np.nan_to_num(ratio * level)
     # Averaging with the recent weekdays gave better totals in the tests than either alone.
     values = (learned.reshape(days, count) + recent_weekdays(data.sales, days)) / 2
     dates = pd.date_range(data.sales.index[-1] + pd.Timedelta(days=1), periods=days, name="date")
@@ -92,7 +84,7 @@ def predict(model: Model, data: Data, days: int) -> pd.DataFrame:
 
 
 def forecast(
-    model: Model, data: Data, days: int, store: int | None = None, family: str | None = None
+    model: lgb.Booster, data: Data, days: int, store: int | None = None, family: str | None = None
 ) -> pd.DataFrame:
     """One row per day, store and family, for the `days` days after the last day of sales."""
     if not 1 <= days <= MAX_DAYS_AHEAD:
@@ -119,7 +111,7 @@ class ModelInfo:
     errors: list[dict]  # from the backtest: one entry per test distance
 
 
-def save(model: Model, data: Data, errors: pd.DataFrame, folder: Path) -> Path:
+def save(model: lgb.Booster, data: Data, errors: pd.DataFrame, folder: Path) -> Path:
     """Write the model to its own new folder. Earlier models are kept."""
     now = datetime.now(UTC)
     info = ModelInfo(
@@ -130,20 +122,16 @@ def save(model: Model, data: Data, errors: pd.DataFrame, folder: Path) -> Path:
     )
     path = folder / info.model_id
     path.mkdir(parents=True)
-    model.booster.save_model(path / "model.txt")
-    (path / "season.json").write_text(json.dumps(model.curves, indent=2))
+    model.save_model(path / "model.txt")
     # Written last: a folder without info.json is an unfinished save, and is ignored.
     (path / "info.json").write_text(json.dumps(asdict(info), indent=2))
     return path
 
 
-def load_latest(folder: Path) -> tuple[Model, ModelInfo]:
+def load_latest(folder: Path) -> tuple[lgb.Booster, ModelInfo]:
     # The prefix leaves out models for other data, which earlier versions saved here.
     saved = sorted(folder.glob("store-sales-*/info.json"))
     if not saved:
         raise ValueError(f"No trained model in {folder}. Run `inventory-agent train` first.")
-    path = saved[-1].parent
-    curves = json.loads((path / "season.json").read_text())
-    booster = lgb.Booster(model_file=path / "model.txt")
-    model = Model({family: tuple(weights) for family, weights in curves.items()}, booster)
+    model = lgb.Booster(model_file=saved[-1].parent / "model.txt")
     return model, ModelInfo(**json.loads(saved[-1].read_text()))

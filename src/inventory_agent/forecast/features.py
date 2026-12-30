@@ -9,7 +9,6 @@ where they are planned.
 import numpy as np
 import pandas as pd
 
-from inventory_agent.forecast import season
 from inventory_agent.forecast.data import Data, day_types, usual_sales
 
 # The furthest day the model is trained for: three months of any length.
@@ -38,11 +37,10 @@ class Features:
     Origins and series are positions in the days and columns of `data.sales`.
     """
 
-    def __init__(self, data: Data, curves: season.Curves):
+    def __init__(self, data: Data):
         days, self.series = data.sales.index, data.sales.columns
         self.dates = pd.date_range(days[0], days[-1] + pd.Timedelta(days=MAX_DAYS_AHEAD + 1))
-        self.factors = season.factors(curves, self.dates, self.series).to_numpy()
-        sales = usual_sales(data) / self.factors[: len(days)]
+        sales = usual_sales(data)
         self.sales = sales.to_numpy()
         self.mean_7, self.mean_28, self.mean_91 = (_mean(sales, n) for n in (7, 28, 91))
         weeks = np.stack([sales.shift(7 * week).to_numpy() for week in range(6)])
@@ -62,7 +60,7 @@ class Features:
         }
 
     def level(self, origin: np.ndarray, series: np.ndarray) -> np.ndarray:
-        """Average sales over the last 28 days with the season taken out. Empty if not on sale."""
+        """Average sales over the last 28 days. Empty if not on sale."""
         level = self.mean_28[origin, series]
         return np.where(level > 0, level + 0.1, np.nan)  # 0.1 keeps ratios of tiny sales in check
 

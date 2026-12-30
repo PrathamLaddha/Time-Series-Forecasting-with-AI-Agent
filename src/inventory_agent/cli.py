@@ -101,13 +101,10 @@ def _train(engine, models_dir: Path) -> int:
         print(backtest.describe(errors))
         if not backtest.beats_last_week(errors):
             return _fail('The model does not beat "same as last week", so it was not saved.')
-        trained = model.train(data)
-        path = model.save(trained, data, errors, models_dir)
+        path = model.save(model.train(data), data, errors, models_dir)
     except ValueError as error:
         return _fail(str(error))
     print(f"Saved the model, trained on sales up to {data.sales.index[-1]:%Y-%m-%d}, in {path}.")
-    families = data.sales.columns.unique("family")
-    print(f"{len(trained.curves)} of {len(families)} product families have a yearly curve.")
     return 0
 
 

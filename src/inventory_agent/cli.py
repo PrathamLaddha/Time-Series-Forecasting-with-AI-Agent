@@ -25,6 +25,11 @@ def main(argv: list[str] | None = None) -> int:
     forecast.add_argument("--store", type=int, help="one store number")
     forecast.add_argument("--family", help='one product family, such as "DAIRY"')
     forecast.add_argument("--csv", type=Path, help="also write every day to this file")
+    ask = commands.add_parser("ask", help="ask a question in plain language")
+    ask.add_argument("question", nargs="?", help="leave out to ask several, one after another")
+    ask.add_argument("--steps", action="store_true", help="also show which tools were used")
+    commands.add_parser("setup", help="add your Gemini API key and the read-only MySQL login")
+    commands.add_parser("mcp", help="offer the tools to another MCP app, over stdin and stdout")
     serve = commands.add_parser("serve", help="start the API")
     serve.add_argument("--port", type=int, default=8000)
     args = parser.parse_args(argv)
@@ -41,8 +46,20 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run("inventory_agent.api.app:app", host="127.0.0.1", port=args.port)
         return 0
 
+    if args.command == "mcp":
+        from inventory_agent.tools.server import server_from_settings
+
+        server_from_settings(settings).run()
+        return 0
+
     try:
         engine = make_engine(settings)
+        if args.command == "setup":
+            from inventory_agent.setup import run
+
+            return run(engine, settings)
+        if args.command == "ask":
+            return _ask(engine, settings, args)
         if args.command == "load":
             return _load(engine, args.folder or settings.data_dir, settings.max_rejected_share)
         if args.command == "train":
@@ -131,6 +148,45 @@ def _forecast(engine, models_dir: Path, args: argparse.Namespace) -> int:
     if args.csv:
         result.assign(sales=result["sales"].round(2)).to_csv(args.csv, index=False)
         print(f"Wrote every day to {args.csv}.")
+    return 0
+
+
+def _ask(engine, settings, args: argparse.Namespace) -> int:
+    import asyncio
+    import logging
+
+    from inventory_agent.query import build_facade
+    from inventory_agent.query.clients.base import LLMError
+
+    try:
+        facade = build_facade(engine, settings)
+    except LLMError as error:
+        return _fail(str(error))
+
+    # A tool that refuses a request is part of normal work here: the AI corrects the call.
+    logging.getLogger("mcp").setLevel(logging.CRITICAL)
+
+    async def answer(question: str, conversation: list) -> bool:
+        result = await facade.run(question, conversation)
+        if args.steps:
+            for use in result.tool_calls:
+                print(f"  [{use.tool}{' failed' if use.failed else ''}] {use.arguments}")
+            print(f"  {result.seconds} seconds, {result.tokens:,} tokens, {result.model}")
+        print(result.text, file=sys.stderr if result.status == "failed" else sys.stdout)
+        return result.status != "failed"
+
+    async def chat() -> None:
+        print("Ask about sales or forecasts. Press Enter on an empty line to stop.")
+        conversation = []
+        while question := input("\n> ").strip():
+            await answer(question, conversation)
+
+    if args.question:
+        return 0 if asyncio.run(answer(args.question, [])) else 1
+    try:
+        asyncio.run(chat())
+    except (EOFError, KeyboardInterrupt):
+        print()
     return 0
 
 

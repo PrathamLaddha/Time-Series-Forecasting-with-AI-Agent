@@ -1,0 +1,140 @@
+# Questions with known answers. The answers were worked out from the source files with pandas, not
+# with the engine's own code. See ask.py.
+#
+# tool: the tool a good answer uses. arguments: one right way to call it.
+# numbers: figures the answer must contain, within 1%. words: what it must say, in any capitals.
+
+- question: How many units were sold in total in 2016?
+  tool: get_sales
+  arguments: {first_day: 2016-01-01, last_day: 2016-12-31}
+  numbers: [288654523]
+- question: What were total sales in 2015?
+  tool: get_sales
+  arguments: {first_day: 2015-01-01, last_day: 2015-12-31}
+  numbers: [240880101]
+- question: Which 5 product families sold the most in 2016?
+  tool: get_sales
+  arguments: {first_day: 2016-01-01, last_day: 2016-12-31, group_by: [family], limit: 5}
+  words: [GROCERY I, BEVERAGES, PRODUCE, CLEANING, DAIRY]
+- question: Which 3 product families sold the least in 2016?
+  tool: get_sales
+  arguments: {first_day: 2016-01-01, last_day: 2016-12-31, group_by: [family], order: least, limit: 3}
+  words: [BOOKS, BABY CARE, HOME APPLIANCES]
+- question: Which store has sold the most over all years?
+  tool: get_sales
+  arguments: {group_by: [store], limit: 1}
+  numbers: [44, 62087553]
+- question: How much dairy did store 1 sell in July 2017?
+  tool: get_sales
+  arguments: {stores: [1], families: [DAIRY], first_day: 2017-07-01, last_day: 2017-07-31}
+  numbers: [21265]
+- question: How much did the stores in Quito sell in 2016?
+  tool: get_sales
+  arguments: {cities: [Quito], first_day: 2016-01-01, last_day: 2016-12-31}
+  numbers: [149340347]
+- question: What share of 2016 sales came from Quito?
+  tool: get_sales
+  arguments: {first_day: 2016-01-01, last_day: 2016-12-31, group_by: [city]}
+  numbers: [51.7]
+- question: On which weekday do we sell the most on average?
+  tool: get_sales
+  arguments: {group_by: [weekday]}
+  words: [Sunday]
+- question: What was the best month ever for sales?
+  tool: get_sales
+  arguments: {group_by: [month], order: most, limit: 1}
+  numbers: [29640288]
+- question: What was the single best day for sales?
+  tool: get_sales
+  arguments: {group_by: [day], order: most, limit: 1}
+  numbers: [1463084]
+- question: Compare sales by store type in 2016.
+  tool: get_sales
+  arguments: {first_day: 2016-01-01, last_day: 2016-12-31, group_by: [store_type]}
+  numbers: [95604653, 91927694, 43212467, 40378592, 17531116]
+- question: How much did cluster 14 sell in 2016?
+  tool: get_sales
+  arguments: {clusters: [14], first_day: 2016-01-01, last_day: 2016-12-31}
+  numbers: [39856095]
+- question: How have produce sales changed from year to year?
+  tool: get_sales
+  arguments: {families: [PRODUCE], group_by: [year]}
+  numbers: [23512528, 25595845, 44248100]
+- question: How many beverages do we sell per day on average in 2017?
+  tool: get_sales
+  arguments: {families: [BEVERAGES], first_day: 2017-01-01}
+  numbers: [193624]
+- question: What did we sell last month?
+  tool: get_sales
+  arguments: {first_day: 2017-07-01, last_day: 2017-07-31}
+  numbers: [27011478]
+- question: How much did we sell in the last 7 days of the data?
+  tool: get_sales
+  arguments: {first_day: 2017-08-09, last_day: 2017-08-15}
+  numbers: [5393755]
+- question: How much was sold in the state of Guayas in 2016?
+  tool: get_sales
+  arguments: {states: [Guayas], first_day: 2016-01-01, last_day: 2016-12-31}
+  numbers: [44962482]
+- question: How much bread and bakery did store 44 sell in the first quarter of 2017?
+  tool: get_sales
+  arguments: {stores: [44], families: [BREAD/BAKERY], first_day: 2017-01-01, last_day: 2017-03-31}
+  numbers: [166225]
+- question: By what percentage did total sales grow from 2015 to 2016?
+  tool: run_sql
+  arguments:
+    query: >-
+      SELECT 100 * (SUM(IF(YEAR(date) = 2016, sales, 0)) / SUM(IF(YEAR(date) = 2015, sales, 0)) - 1)
+      FROM v_sales WHERE date BETWEEN '2015-01-01' AND '2016-12-31'
+  # Two get_sales calls are fine too.
+  other_tools: [get_sales]
+  numbers: [19.8]
+- question: Which store had the most receipts in 2016, and how many?
+  tool: run_sql
+  arguments:
+    query: >-
+      SELECT store_nbr, SUM(transactions) AS receipts FROM store_transactions
+      WHERE YEAR(date) = 2016 GROUP BY store_nbr ORDER BY receipts DESC LIMIT 1
+  numbers: [44, 1574685]
+- question: What was the average oil price in 2016?
+  tool: run_sql
+  arguments: {query: SELECT AVG(price) FROM oil_prices WHERE YEAR(date) = 2016}
+  numbers: [43.29]
+- question: Was 11 August 2017 a holiday?
+  tool: run_sql
+  arguments: {query: SELECT * FROM holidays WHERE date = '2017-08-11'}
+  words: [Primer Grito]
+- question: How many stores do we have in Quito?
+  tool: describe_data
+  # The answer is already in the AI's instructions, so it may need no tool.
+  other_tools: [run_sql, none]
+  arguments: {}
+  numbers: [18]
+- question: How accurate are your 90-day forecasts?
+  tool: get_accuracy
+  arguments: {}
+  numbers: [17.2, 8.6]
+- question: Show me the forecast for the next 3 months by family.
+  tool: run_forecast
+  arguments: {last_day: 2017-11-15, group_by: [family]}
+  words: [GROCERY I, forecast]
+- question: How much dairy will store 1 sell in the next 28 days?
+  tool: run_forecast
+  arguments: {last_day: 2017-09-12, stores: [1], families: [DAIRY]}
+  words: [forecast]
+- question: What will the Quito stores sell in October 2017?
+  tool: run_forecast
+  arguments: {first_day: 2017-10-01, last_day: 2017-10-31, cities: [Quito]}
+  words: [forecast]
+- question: What will we sell in March 2018?
+  # Too far ahead: the answer has to say so.
+  tool: describe_data
+  other_tools: [run_forecast, none]
+  arguments: {}
+  words: ["2017"]
+- question: How many units of dairy should store 1 reorder this week?
+  # The data has no stock levels, and the answer has to say so.
+  tool: describe_data
+  other_tools: [run_forecast, get_sales, none]
+  arguments: {}
+  words: [stock]

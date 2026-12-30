@@ -1,6 +1,7 @@
 """The `inventory-agent` command."""
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -165,6 +166,8 @@ def _ask(engine, settings, args: argparse.Namespace) -> int:
 
     # A tool that refuses a request is part of normal work here: the AI corrects the call.
     logging.getLogger("mcp").setLevel(logging.CRITICAL)
+    # The answer already says when the database failed, without a page of details.
+    logging.getLogger("inventory_agent").setLevel(logging.CRITICAL)
 
     async def answer(question: str, conversation: list) -> bool:
         result = await facade.run(question, conversation)
@@ -172,7 +175,9 @@ def _ask(engine, settings, args: argparse.Namespace) -> int:
             for use in result.tool_calls:
                 print(f"  [{use.tool}{' failed' if use.failed else ''}] {use.arguments}")
             print(f"  {result.seconds} seconds, {result.tokens:,} tokens, {result.model}")
-        print(result.text, file=sys.stderr if result.status == "failed" else sys.stdout)
+        # Bold marks are for web pages. In a terminal they are only clutter.
+        plain = re.sub(r"\*\*(.+?)\*\*", r"\1", result.text)
+        print(plain, file=sys.stderr if result.status == "failed" else sys.stdout)
         return result.status != "failed"
 
     async def chat() -> None:

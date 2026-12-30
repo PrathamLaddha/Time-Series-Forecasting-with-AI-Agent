@@ -80,7 +80,7 @@ To add something:
 
 - **A new kind of question:** write a function in `services/` and add it as a tool in `tools/server.py`.
 - **Another AI provider:** write a client beside `query/clients/gemini.py`, then add it to `factory.py` and `config.py`.
-- **Another Gemini model:** set `INVENTORY_LLM_MODEL` in `.env`.
+- **Another Gemini model:** set `INVENTORY_LLM_MODEL` in `.env`. If the model is overloaded or over its limit, the next one in `SPARE_MODELS` in `gemini.py` answers instead.
 
 `tests/questions/questions.yaml` has 30 questions with known answers. After a change, run `python tests/questions/ask.py --tools` to check the tools, and `python tests/questions/ask.py` to check the AI's answers. The second one uses your API key.
 

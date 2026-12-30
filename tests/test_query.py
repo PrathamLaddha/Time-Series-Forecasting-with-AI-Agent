@@ -1,6 +1,7 @@
 """The query engine, with a scripted AI in place of a real one."""
 
 import asyncio
+import base64
 import json
 import threading
 from datetime import date
@@ -10,6 +11,7 @@ import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from inventory_agent import cli
 from inventory_agent.config import Settings
 from inventory_agent.query.clients.base import LLMClient, LLMError, Step, Tool, ToolCall, ToolResult
 from inventory_agent.query.clients.factory import LLMClientFactory
@@ -189,6 +191,54 @@ def test_gemini_calls_a_tool_and_gets_its_own_reply_back(gemini):
     assert "tools" not in sent[1][1]
 
 
+BUSY = (503, {"error": {"code": 503, "message": "High demand.", "status": "UNAVAILABLE"}})
+LIMIT = (429, {"error": {"code": 429, "message": "Quota.", "status": "RESOURCE_EXHAUSTED"}})
+
+
+def test_another_gemini_model_takes_over_when_one_is_unavailable(gemini):
+    client, replies, sent = gemini
+    call = {
+        "functionCall": {"id": "1", "name": "add", "args": {"a": 1}},
+        "thoughtSignature": "c2ln",
+    }
+    # Each model is tried twice.
+    replies += [
+        reply(call),
+        BUSY,
+        BUSY,
+        LIMIT,
+        LIMIT,
+        reply({"text": "Two."}),
+        reply({"text": "3"}),
+    ]
+
+    async def talk():
+        conversation = ["How much?"]
+        step = await client.next_step("", conversation, [ADD])
+        conversation += [step, [ToolResult(step.calls[0], "2")]]
+        second = await client.next_step("", conversation, [ADD])
+        return second, await client.next_step("", ["Again?"], [])
+
+    second, third = asyncio.run(talk())
+    assert (second.text, second.model) == ("Two.", "gemini-3.5-flash-lite")
+    models = [path.split("models/")[1].split(":")[0] for path, _ in sent]
+    assert models == (
+        ["gemini-3.8-flash"] * 3 + ["gemini-3.6-flash"] * 2 + ["gemini-3.5-flash-lite"] * 2
+    )
+    # The first model's signature would be refused by another one.
+    part = sent[5][1]["contents"][1]["parts"][0]
+    assert part["functionCall"] == call["functionCall"]
+    assert base64.b64decode(part["thoughtSignature"]) == b"skip_thought_signature_validator"
+    assert third.text == "3"
+
+
+def test_every_gemini_model_unavailable_is_explained(gemini):
+    client, replies, _ = gemini
+    replies += [BUSY] * 6
+    with pytest.raises(LLMError, match="overloaded"):
+        asyncio.run(client.next_step("", ["Hi"], []))
+
+
 @pytest.mark.parametrize(
     ("answer", "message"),
     [
@@ -231,6 +281,15 @@ def test_a_missing_key_is_explained():
     settings = Settings(_env_file=None, db_user="x", db_password="y", gemini_api_key="")
     with pytest.raises(LLMError, match="inventory-agent setup"):
         LLMClientFactory.get_client(settings)
+
+
+def test_the_command_prints_answers_without_bold_marks(server, monkeypatch, capsys):
+    settings = Settings(_env_file=None, db_user="x", db_password="y")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    llm = Script("**GROCERY I** sold **5** units.")
+    monkeypatch.setattr("inventory_agent.query.build_facade", lambda *_: QueryFacade(llm, server))
+    assert cli.main(["ask", "What sold most?"]) == 0
+    assert capsys.readouterr().out == "GROCERY I sold 5 units.\n"
 
 
 def test_setup_changes_only_its_own_lines(tmp_path):

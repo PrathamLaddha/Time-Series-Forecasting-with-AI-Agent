@@ -89,6 +89,7 @@ class QueryFacade:
             allowed = tools if len(answer.tool_calls) < self.max_tool_calls else []
             step = await self.llm.next_step(instructions, conversation, allowed)
             answer.tokens += step.tokens
+            answer.model = step.model or answer.model
             if not allowed:
                 answer.status = "stopped"
             if not step.calls or not allowed:
